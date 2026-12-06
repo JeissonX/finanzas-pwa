@@ -1,7 +1,7 @@
 import { useEffect, useRef } from 'react';
 import { X, PlusCircle } from 'lucide-react';
 import QuickRegister from './QuickRegister';
-import type { TipoTransaccion, CatalogoItem, VehiculoGasolina } from '../types/finance';
+import type { TipoTransaccion, CatalogoItem, VehiculoGasolina, CarteraInfo } from '../types/finance';
 import { haptic } from '../utils/format';
 
 interface QuickRegisterModalProps {
@@ -33,6 +33,7 @@ interface QuickRegisterModalProps {
   }) => Promise<void>;
   saving: boolean;
   catalogo?: CatalogoItem[];
+  carteras?: CarteraInfo[];
 }
 
 export default function QuickRegisterModal({
@@ -41,6 +42,7 @@ export default function QuickRegisterModal({
   onSave,
   saving,
   catalogo,
+  carteras,
 }: QuickRegisterModalProps) {
   useEffect(() => {
     if (!open) return;
@@ -133,6 +135,7 @@ export default function QuickRegisterModal({
             onSuccess={handleSuccess}
             onClose={onClose}
             catalogo={catalogo}
+            carteras={carteras}
           />
         </div>
       </div>

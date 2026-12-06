@@ -1,5 +1,5 @@
 import { useState, useCallback, useEffect, useMemo } from "react";
-import { ChevronDown, X } from "lucide-react";
+import { ChevronDown, X, Wallet, CreditCard, AlertTriangle } from "lucide-react";
 import type {
   TipoTransaccion,
   CarteraInfo,
@@ -46,6 +46,7 @@ interface QuickRegisterProps {
   onSuccess?: () => void;
   onClose?: () => void;
   catalogo?: CatalogoItem[];
+  carteras?: CarteraInfo[];
 }
 
 const TABS: { key: TipoTransaccion; label: string }[] = [
@@ -104,11 +105,345 @@ function getMacroIcon(macro: string, fallbackTipo: TipoTransaccion): string {
       : "📊";
 }
 
+function normalizeWalletText(value?: string | null): string {
+  return (value || "")
+    .toLowerCase()
+    .normalize("NFD")
+    .replace(/[\u0300-\u036f]/g, "")
+    .trim();
+}
+
+function isLoanDebt(c: CarteraInfo): boolean {
+  const t = normalizeWalletText(c.tipo);
+  const n = normalizeWalletText(c.nombre);
+  if (
+    t === "prestamo" ||
+    t === "deuda" ||
+    t.includes("consumo") ||
+    t.includes("prestamo") ||
+    t.includes("deuda")
+  ) {
+    return true;
+  }
+  if (n.includes("mazda") || n.includes("prestamo")) {
+    return true;
+  }
+  const looksLikeCard =
+    t === "credito" ||
+    t.includes("tarjeta") ||
+    n.includes("tarjeta") ||
+    n.includes("tc ") ||
+    /\btc\b/.test(n) ||
+    n.includes("rappicard");
+  return n.includes("credito") && !looksLikeCard;
+}
+
+function isCreditCard(c: CarteraInfo): boolean {
+  if (isLoanDebt(c)) return false;
+  const t = normalizeWalletText(c.tipo);
+  const n = normalizeWalletText(c.nombre);
+  return (
+    t === "credito" ||
+    t.includes("tarjeta") ||
+    t.includes("credito") ||
+    n.includes("tarjeta") ||
+    n.includes("tc ") ||
+    /\btc\b/.test(n) ||
+    n.includes("rappicard") ||
+    n.includes("credito")
+  );
+}
+
+function getWalletBalance(c: CarteraInfo): number {
+  const raw = c.saldoActual ?? c.saldo_actual ?? c.saldo ?? 0;
+  const num = Number(raw);
+  return Number.isFinite(num) ? Math.trunc(num) : 0;
+}
+
+function getWalletCreditLimit(c: CarteraInfo): number {
+  if (c.limite_credito == null) return 0;
+  const num = Number(c.limite_credito);
+  return Number.isFinite(num) && num > 0 ? Math.trunc(num) : 0;
+}
+
+function mergeCarterasWithSaldos(
+  list: CarteraInfo[],
+  saldos?: Record<string, number>,
+): CarteraInfo[] {
+  return list
+    .filter((c) => c.activa !== false)
+    .map((c) => {
+      const saldoSync =
+        saldos && saldos[c.nombre] !== undefined
+          ? saldos[c.nombre]
+          : getWalletBalance(c);
+      return {
+        ...c,
+        saldo_actual: saldoSync,
+        saldoActual: saldoSync,
+        saldo: saldoSync,
+      };
+    });
+}
+
+type PreviewTone = "neutral" | "positive" | "warning" | "danger";
+type PreviewRole = "origin" | "destination" | "debt_destination" | "income";
+
+interface WalletProjection {
+  iconKind: "wallet" | "card" | "alert";
+  currentLabel: string;
+  currentText: string;
+  projectedText?: string;
+  alertBadge?: string;
+  tone: PreviewTone;
+}
+
+function computeWalletProjection(
+  cartera: CarteraInfo | undefined,
+  monto: number,
+  role: PreviewRole,
+): WalletProjection | null {
+  if (!cartera) return null;
+
+  const saldoActual = getWalletBalance(cartera);
+  const limiteCredito = getWalletCreditLimit(cartera);
+  const isCard = isCreditCard(cartera);
+  const isDebt = isLoanDebt(cartera);
+  const hasAmount = monto > 0;
+
+  if (role === "origin") {
+    if (isCard && limiteCredito > 0) {
+      // Misma convención de CreditCardCycleModal: saldo_actual negativo representa deuda acumulada
+      const saldoConsumido = saldoActual < 0 ? Math.abs(saldoActual) : 0;
+      const cupoDisponible = Math.max(0, limiteCredito - saldoConsumido);
+      const cupoProyectado = cupoDisponible - monto;
+
+      if (!hasAmount) {
+        return {
+          iconKind: "card",
+          currentLabel: "Cupo disp.:",
+          currentText: formatCOP(cupoDisponible),
+          tone: "neutral",
+        };
+      }
+
+      const isExceeded = cupoProyectado < 0;
+      const isLowCredit = !isExceeded && cupoProyectado < limiteCredito * 0.2;
+
+      return {
+        iconKind: isExceeded || isLowCredit ? "alert" : "card",
+        currentLabel: "Cupo:",
+        currentText: formatCOP(cupoDisponible),
+        projectedText: formatCOP(cupoProyectado),
+        alertBadge: isExceeded ? "Excede cupo" : undefined,
+        tone: isExceeded ? "danger" : isLowCredit ? "warning" : "neutral",
+      };
+    }
+
+    if (isCard || isDebt) {
+      const deudaActual = saldoActual < 0 ? Math.abs(saldoActual) : 0;
+      const deudaProyectada = Math.max(0, -(saldoActual - monto));
+
+      if (!hasAmount) {
+        return {
+          iconKind: isCard ? "card" : "wallet",
+          currentLabel: "Deuda actual:",
+          currentText: formatCOP(deudaActual),
+          tone: "neutral",
+        };
+      }
+
+      return {
+        iconKind: isCard ? "card" : "wallet",
+        currentLabel: "Deuda:",
+        currentText: formatCOP(deudaActual),
+        projectedText: formatCOP(deudaProyectada),
+        tone: "neutral",
+      };
+    }
+
+    const saldoProyectado = saldoActual - monto;
+
+    if (!hasAmount) {
+      return {
+        iconKind: "wallet",
+        currentLabel: "Saldo actual:",
+        currentText: formatCOP(saldoActual),
+        tone: "neutral",
+      };
+    }
+
+    const isOverdraft = saldoProyectado < 0;
+
+    return {
+      iconKind: isOverdraft ? "alert" : "wallet",
+      currentLabel: "Saldo:",
+      currentText: formatCOP(saldoActual),
+      projectedText: formatCOP(saldoProyectado),
+      alertBadge: isOverdraft ? "Sobregiro" : undefined,
+      tone: isOverdraft ? "danger" : "neutral",
+    };
+  }
+
+  // Destinos que reciben abono o ingreso (amortización de deuda, transferencia destino o ingreso)
+  if (isCard || isDebt) {
+    const deudaActual = saldoActual < 0 ? Math.abs(saldoActual) : 0;
+    const nuevoSaldo = saldoActual + monto;
+    const deudaProyectada = nuevoSaldo < 0 ? Math.abs(nuevoSaldo) : 0;
+
+    if (!hasAmount) {
+      return {
+        iconKind: isCard ? "card" : "wallet",
+        currentLabel: "Deuda actual:",
+        currentText: formatCOP(deudaActual),
+        tone: "neutral",
+      };
+    }
+
+    if (deudaActual > 0) {
+      return {
+        iconKind: isCard ? "card" : "wallet",
+        currentLabel: "Deuda:",
+        currentText: formatCOP(deudaActual),
+        projectedText:
+          deudaProyectada === 0 ? "$0 (Saldada)" : formatCOP(deudaProyectada),
+        tone: "positive",
+      };
+    }
+
+    return {
+      iconKind: isCard ? "card" : "wallet",
+      currentLabel: "Saldo:",
+      currentText: formatCOP(saldoActual),
+      projectedText: formatCOP(nuevoSaldo),
+      tone: "positive",
+    };
+  }
+
+  const saldoProyectado = saldoActual + monto;
+
+  if (!hasAmount) {
+    return {
+      iconKind: "wallet",
+      currentLabel: "Saldo actual:",
+      currentText: formatCOP(saldoActual),
+      tone: "neutral",
+    };
+  }
+
+  return {
+    iconKind: "wallet",
+    currentLabel: "Saldo:",
+    currentText: formatCOP(saldoActual),
+    projectedText: formatCOP(saldoProyectado),
+    tone: "positive",
+  };
+}
+
+const PREVIEW_TONE_CLASSES: Record<
+  PreviewTone,
+  { container: string; projected: string; icon: string; badge: string }
+> = {
+  neutral: {
+    container:
+      "bg-slate-50 dark:bg-slate-900/70 border-slate-200/80 dark:border-slate-800 text-slate-600 dark:text-slate-300",
+    projected: "text-slate-900 dark:text-slate-100",
+    icon: "text-slate-400 dark:text-slate-500",
+    badge: "",
+  },
+  positive: {
+    container:
+      "bg-emerald-50/80 dark:bg-emerald-950/30 border-emerald-200/90 dark:border-emerald-900/80 text-emerald-800 dark:text-emerald-300",
+    projected: "text-emerald-700 dark:text-emerald-400",
+    icon: "text-emerald-600 dark:text-emerald-400",
+    badge: "",
+  },
+  warning: {
+    container:
+      "bg-amber-50 dark:bg-amber-950/40 border-amber-200 dark:border-amber-800/80 text-amber-800 dark:text-amber-300",
+    projected: "text-amber-800 dark:text-amber-300",
+    icon: "text-amber-600 dark:text-amber-400",
+    badge: "",
+  },
+  danger: {
+    container:
+      "bg-rose-50 dark:bg-rose-950/40 border-rose-200 dark:border-rose-900 text-rose-700 dark:text-rose-400",
+    projected: "text-rose-700 dark:text-rose-400",
+    icon: "text-rose-600 dark:text-rose-400",
+    badge:
+      "bg-rose-100 dark:bg-rose-900/70 text-rose-700 dark:text-rose-300 border border-rose-200/80 dark:border-rose-800",
+  },
+};
+
+function WalletBalancePreview({
+  projection,
+}: {
+  projection: WalletProjection | null;
+}) {
+  if (!projection) return null;
+
+  const styles = PREVIEW_TONE_CLASSES[projection.tone];
+  const Icon =
+    projection.iconKind === "alert"
+      ? AlertTriangle
+      : projection.iconKind === "card"
+        ? CreditCard
+        : Wallet;
+
+  return (
+    <div
+      className={`flex items-center justify-between gap-2 h-8 text-[11px] sm:text-xs rounded-xl px-3 py-1.5 border mt-1.5 tabular-nums transition-colors duration-150 ${styles.container}`}
+      role="status"
+      aria-live="polite"
+    >
+      <div className="flex items-center gap-1.5 min-w-0 truncate">
+        <Icon
+          size={13}
+          className={`flex-shrink-0 ${styles.icon}`}
+          aria-hidden="true"
+        />
+        <span className="truncate">
+          <span className="opacity-85">{projection.currentLabel}</span>{" "}
+          <span className="font-semibold">{projection.currentText}</span>
+        </span>
+      </div>
+
+      {projection.projectedText !== undefined && (
+        <div className="flex items-center gap-1.5 flex-shrink-0 whitespace-nowrap">
+          <span className="opacity-70" aria-hidden="true">
+            →
+          </span>
+          <span className={`font-semibold ${styles.projected}`}>
+            <span
+              className={
+                projection.alertBadge
+                  ? "hidden min-[390px]:inline font-normal opacity-85"
+                  : "font-normal opacity-85"
+              }
+            >
+              Quedaría:{" "}
+            </span>
+            {projection.projectedText}
+          </span>
+          {projection.alertBadge && (
+            <span
+              className={`px-1.5 py-0.5 rounded-md text-[10px] font-bold leading-none ${styles.badge}`}
+            >
+              {projection.alertBadge}
+            </span>
+          )}
+        </div>
+      )}
+    </div>
+  );
+}
+
 export default function QuickRegister({
   onSave,
   saving,
   onSuccess,
   catalogo,
+  carteras,
 }: QuickRegisterProps) {
   const [tipo, setTipo] = useState<TipoTransaccion>("GASTO");
   const [display, setDisplay] = useState("0");
@@ -169,15 +504,16 @@ export default function QuickRegister({
     }
   }, [catalogo]);
 
-  // Carteras dinámicas desde AppData (únicamente activas)
-  const [carterasList, setCarterasList] = useState<CarteraInfo[]>(() => {
+  // Carteras dinámicas desde AppData con fallback local (únicamente activas)
+  const [internalCarteras, setInternalCarteras] = useState<CarteraInfo[]>(() => {
     try {
       const raw = localStorage.getItem("finanzas_cached_appdata_v4");
       if (raw) {
         const parsed = JSON.parse(raw);
         if (parsed?.data?.carteras && parsed.data.carteras.length > 0) {
-          return (parsed.data.carteras as CarteraInfo[]).filter(
-            (c) => c.activa !== false,
+          return mergeCarterasWithSaldos(
+            parsed.data.carteras as CarteraInfo[],
+            parsed.data.saldos,
           );
         }
       }
@@ -189,6 +525,10 @@ export default function QuickRegister({
       nombre: c.nombre,
       tipo: c.tipo,
       icono: c.icono,
+      saldo: c.saldo ?? 0,
+      saldo_actual: c.saldo ?? 0,
+      saldoActual: c.saldo ?? 0,
+      limite_credito: c.limite_credito ?? null,
       permite_gasto: ![
         "Lulo Bolsillo - Ahorro",
         "Lulo Bolsillo - Vacaciones",
@@ -202,8 +542,12 @@ export default function QuickRegister({
     const handleUpdate = (e: Event) => {
       const custom = e as CustomEvent<AppData>;
       if (custom.detail?.carteras && custom.detail.carteras.length > 0) {
-        setCarterasList(
-          custom.detail.carteras.filter((c) => c.activa !== false),
+        setInternalCarteras(
+          mergeCarterasWithSaldos(custom.detail.carteras, custom.detail.saldos),
+        );
+      } else if (custom.detail?.saldos) {
+        setInternalCarteras((prev) =>
+          mergeCarterasWithSaldos(prev, custom.detail.saldos),
         );
       }
       if (custom.detail?.catalogo && Array.isArray(custom.detail.catalogo)) {
@@ -213,10 +557,31 @@ export default function QuickRegister({
         setTanqueadasList(custom.detail.tanqueadas);
       }
     };
+
+    const handleSaldosUpdate = (e: Event) => {
+      const custom = e as CustomEvent<Record<string, number>>;
+      if (custom.detail) {
+        setInternalCarteras((prev) =>
+          mergeCarterasWithSaldos(prev, custom.detail),
+        );
+      }
+    };
+
     window.addEventListener("finanzas_appdata_updated", handleUpdate);
-    return () =>
+    window.addEventListener("finanzas_saldos_updated", handleSaldosUpdate);
+    return () => {
       window.removeEventListener("finanzas_appdata_updated", handleUpdate);
+      window.removeEventListener("finanzas_saldos_updated", handleSaldosUpdate);
+    };
   }, []);
+
+  const carterasList = useMemo(
+    () =>
+      carteras && carteras.length > 0
+        ? mergeCarterasWithSaldos(carteras)
+        : internalCarteras,
+    [carteras, internalCarteras],
+  );
 
   const activeCatalogo =
     catalogo && catalogo.length > 0 ? catalogo : internalCatalogo;
@@ -345,6 +710,20 @@ export default function QuickRegister({
       }
     }
   }, [tipo, carterasDisponibles, cuenta]);
+
+  // Evitar desincronía entre selector de destino en transferencia y estado cuando cambia la cuenta origen
+  const transferDestOptions = useMemo(
+    () => carterasList.filter((c) => c.nombre !== cuenta && c.id !== cuenta),
+    [carterasList, cuenta],
+  );
+
+  const effectiveCuentaDestino = useMemo(() => {
+    const destExists = transferDestOptions.some(
+      (c) => c.nombre === cuentaDestino || c.id === cuentaDestino,
+    );
+    if (destExists) return cuentaDestino;
+    return transferDestOptions[0]?.nombre || cuentaDestino;
+  }, [transferDestOptions, cuentaDestino]);
 
   // Derivar las Macro-categorías disponibles dinámicamente ordenadas por orden_macro
   const macrosDisponibles = useMemo(() => {
@@ -558,6 +937,65 @@ export default function QuickRegister({
 
   const amount = parseAmount(display);
 
+  const resolveCartera = useCallback(
+    (list: CarteraInfo[], value: string): CarteraInfo | undefined => {
+      if (!value) return undefined;
+      const normalized = value.trim().toLowerCase();
+      return (
+        list.find((c) => c.nombre === value || c.id === value) ||
+        list.find((c) => c.nombre.trim().toLowerCase() === normalized)
+      );
+    },
+    [],
+  );
+
+  const originCartera = useMemo(
+    () =>
+      resolveCartera(carterasDisponibles, cuenta) ||
+      resolveCartera(carterasList, cuenta) ||
+      carterasDisponibles[0],
+    [resolveCartera, carterasDisponibles, carterasList, cuenta],
+  );
+
+  const debtDestCartera = useMemo(
+    () =>
+      resolveCartera(carterasDeuda, cuentaDestinoDeuda) || carterasDeuda[0],
+    [resolveCartera, carterasDeuda, cuentaDestinoDeuda],
+  );
+
+  const transferDestCartera = useMemo(
+    () =>
+      resolveCartera(transferDestOptions, effectiveCuentaDestino) ||
+      transferDestOptions[0],
+    [resolveCartera, transferDestOptions, effectiveCuentaDestino],
+  );
+
+  const originProjection = useMemo(
+    () =>
+      computeWalletProjection(
+        originCartera,
+        amount,
+        tipo === "INGRESO" ? "income" : "origin",
+      ),
+    [originCartera, amount, tipo],
+  );
+
+  const debtDestProjection = useMemo(
+    () =>
+      isPagoDeuda
+        ? computeWalletProjection(debtDestCartera, amount, "debt_destination")
+        : null,
+    [isPagoDeuda, debtDestCartera, amount],
+  );
+
+  const transferDestProjection = useMemo(
+    () =>
+      tipo === "TRANSFERENCIA"
+        ? computeWalletProjection(transferDestCartera, amount, "destination")
+        : null,
+    [tipo, transferDestCartera, amount],
+  );
+
   const handleClear = useCallback(() => {
     haptic();
     setDisplay("0");
@@ -693,7 +1131,7 @@ export default function QuickRegister({
         tipo === "INGRESO"
           ? cuenta
           : tipo === "TRANSFERENCIA"
-            ? cuentaDestino
+            ? effectiveCuentaDestino
             : isPagoDeuda
               ? cuentaDestinoDeuda
               : "",
@@ -887,6 +1325,7 @@ export default function QuickRegister({
             <ChevronDown size={18} />
           </div>
         </div>
+        <WalletBalancePreview projection={originProjection} />
       </section>
 
       {/* Segundo selector: Cartera destino de deuda (Amortización) */}
@@ -927,6 +1366,7 @@ export default function QuickRegister({
               <ChevronDown size={18} />
             </div>
           </div>
+          <WalletBalancePreview projection={debtDestProjection} />
           <div className="mt-2 text-[11px] text-amber-800 dark:text-amber-300 bg-amber-50 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-800/50 rounded-xl px-3 py-2 flex items-center gap-1.5 leading-snug">
             <span>💡 Este movimiento ejecutará el presupuesto de deuda y amortizará el saldo vivo de la cartera seleccionada</span>
           </div>
@@ -944,22 +1384,20 @@ export default function QuickRegister({
               Cuenta Destino
             </label>
             <span className="text-[11px] font-bold text-cyan-800 dark:text-cyan-300 bg-cyan-50 dark:bg-cyan-950/40 px-2.5 py-0.5 rounded-lg border border-cyan-200/60 dark:border-cyan-800/60 truncate max-w-[180px]">
-              {cuentaDestino}
+              {effectiveCuentaDestino}
             </span>
           </div>
           <div className="relative">
             <select
               id="select-destino"
-              value={cuentaDestino}
+              value={effectiveCuentaDestino}
               onChange={(e) => {
                 haptic();
                 setCuentaDestino(e.target.value);
               }}
               className="w-full appearance-none bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl px-4 py-3.5 pr-10 text-sm font-semibold text-slate-900 dark:text-slate-100 shadow-sm focus:outline-none focus:ring-2 focus:ring-slate-900 dark:focus:ring-slate-100 cursor-pointer transition-colors"
             >
-              {carterasList
-                .filter((c) => c.nombre !== cuenta && c.id !== cuenta)
-                .map((c) => (
+              {transferDestOptions.map((c) => (
                   <option
                     key={c.id || c.nombre}
                     value={c.nombre}
@@ -973,6 +1411,7 @@ export default function QuickRegister({
               <ChevronDown size={18} />
             </div>
           </div>
+          <WalletBalancePreview projection={transferDestProjection} />
         </section>
       )}
 

@@ -18,7 +18,26 @@ import {
 } from './services/api';
 import { supabase } from './services/supabase';
 import { haptic } from './utils/format';
-import type { TabNavegacion, TipoTransaccion, Transaccion, CatalogoItem, VehiculoGasolina } from './types/finance';
+import type { TabNavegacion, TipoTransaccion, Transaccion, CatalogoItem, VehiculoGasolina, CarteraInfo } from './types/finance';
+
+function syncCarterasWithSaldos(
+  list: CarteraInfo[],
+  saldos?: Record<string, number>,
+): CarteraInfo[] {
+  return list
+    .filter(c => c.activa !== false)
+    .map(c => {
+      const saldoEfectivo = saldos && saldos[c.nombre] !== undefined
+        ? saldos[c.nombre]
+        : (c.saldoActual ?? c.saldo_actual ?? c.saldo ?? 0);
+      return {
+        ...c,
+        saldo_actual: saldoEfectivo,
+        saldoActual: saldoEfectivo,
+        saldo: saldoEfectivo,
+      };
+    });
+}
 
 // Lazy loading del módulo analítico pesado para code splitting (~97.5 kB gzip ahorrados)
 const AnalyticsView = lazy(() => import('./components/AnalyticsView'));
@@ -51,6 +70,22 @@ function MainDashboard() {
         const parsed = JSON.parse(raw);
         if (parsed?.data?.catalogo && Array.isArray(parsed.data.catalogo)) {
           return parsed.data.catalogo;
+        }
+      }
+    } catch {
+      /* ignore */
+    }
+    return [];
+  });
+
+  // ── Global live wallets state ──────────────────────────────
+  const [carteras, setCarteras] = useState<CarteraInfo[]>(() => {
+    try {
+      const raw = localStorage.getItem('finanzas_cached_appdata_v4');
+      if (raw) {
+        const parsed = JSON.parse(raw);
+        if (parsed?.data?.carteras && Array.isArray(parsed.data.carteras)) {
+          return syncCarterasWithSaldos(parsed.data.carteras as CarteraInfo[], parsed.data.saldos);
         }
       }
     } catch {
@@ -293,6 +328,9 @@ function MainDashboard() {
         }
         if (data?.catalogo) {
           setCatalogo(data.catalogo);
+        }
+        if (data?.carteras) {
+          setCarteras(syncCarterasWithSaldos(data.carteras, data.saldos));
         }
       }
     } catch (err) {
@@ -568,12 +606,30 @@ function MainDashboard() {
     window.addEventListener('finanzas_transacciones_updated', handleTxUpdated);
 
     const handleAppDataUpdated = (e: Event) => {
-      const custom = e as CustomEvent<{ catalogo?: CatalogoItem[]; transacciones?: Transaccion[] }>;
+      const custom = e as CustomEvent<{
+        catalogo?: CatalogoItem[];
+        transacciones?: Transaccion[];
+        carteras?: CarteraInfo[];
+        saldos?: Record<string, number>;
+      }>;
       if (custom.detail?.catalogo) {
         setCatalogo(custom.detail.catalogo);
       }
+      if (custom.detail?.carteras) {
+        setCarteras(syncCarterasWithSaldos(custom.detail.carteras, custom.detail.saldos));
+      } else if (custom.detail?.saldos) {
+        setCarteras(prev => syncCarterasWithSaldos(prev, custom.detail.saldos));
+      }
     };
     window.addEventListener('finanzas_appdata_updated', handleAppDataUpdated);
+
+    const handleSaldosUpdated = (e: Event) => {
+      const custom = e as CustomEvent<Record<string, number>>;
+      if (custom.detail) {
+        setCarteras(prev => syncCarterasWithSaldos(prev, custom.detail));
+      }
+    };
+    window.addEventListener('finanzas_saldos_updated', handleSaldosUpdated);
 
     return () => {
       if (realtimeDebounceRef.current) {
@@ -582,6 +638,7 @@ function MainDashboard() {
       supabase.removeChannel(channel);
       window.removeEventListener('finanzas_transacciones_updated', handleTxUpdated);
       window.removeEventListener('finanzas_appdata_updated', handleAppDataUpdated);
+      window.removeEventListener('finanzas_saldos_updated', handleSaldosUpdated);
     };
   }, [refreshData, triggerDebouncedRefresh]);
 
@@ -612,6 +669,7 @@ function MainDashboard() {
         onSave={handleSave}
         saving={saving}
         catalogo={catalogo}
+        carteras={carteras}
       />
 
       {/* App shell con scroll vertical natural en PC y móvil */}
