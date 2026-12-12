@@ -1,6 +1,6 @@
 import { useEffect, useRef } from 'react';
 import { X, PlusCircle } from 'lucide-react';
-import QuickRegister from './QuickRegister';
+import QuickRegister, { type RegisterPreset } from './QuickRegister';
 import type { TipoTransaccion, CatalogoItem, VehiculoGasolina, CarteraInfo } from '../types/finance';
 import { haptic } from '../utils/format';
 
@@ -36,6 +36,7 @@ interface QuickRegisterModalProps {
   saving: boolean;
   catalogo?: CatalogoItem[];
   carteras?: CarteraInfo[];
+  preset?: RegisterPreset | null;
 }
 
 export default function QuickRegisterModal({
@@ -45,6 +46,7 @@ export default function QuickRegisterModal({
   saving,
   catalogo,
   carteras,
+  preset,
 }: QuickRegisterModalProps) {
   useEffect(() => {
     if (!open) return;
@@ -138,6 +140,7 @@ export default function QuickRegisterModal({
             onClose={onClose}
             catalogo={catalogo}
             carteras={carteras}
+            preset={preset}
           />
         </div>
       </div>

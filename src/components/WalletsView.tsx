@@ -12,6 +12,7 @@ import {
   Trash2,
   ChevronDown,
   ChevronUp,
+  ChevronRight,
   X,
   Pencil,
   CreditCard,
@@ -19,6 +20,7 @@ import {
   RotateCcw,
   Handshake,
   CheckCircle2,
+  Target,
 } from 'lucide-react';
 import {
   DEFAULT_SALDOS,
@@ -26,6 +28,7 @@ import {
   syncOfflineQueue,
   saveTransaction,
   fetchAppData,
+  getTransacciones,
   getGastosRecurrentes,
   saveGastoRecurrente,
   toggleGastoRecurrente,
@@ -35,10 +38,16 @@ import {
   checkCarteraHasTransactions,
   createPrestamo,
   cobrarPrestamo,
-  deletePrestamo,
 } from '../services/api';
 import WalletModal from './WalletModal';
 import CreditCardCycleModal from './CreditCardCycleModal';
+import SavingsGoalModal from './SavingsGoalModal';
+import LoanDetailModal from './LoanDetailModal';
+import CreditCardVisual from './ui/CreditCardVisual';
+import ProgressBar from './ui/ProgressBar';
+import { computeCardStatement, isCreditWallet } from '../utils/creditCardCycle';
+import { computeSavingsGoal, hasGoal, isSavingsWallet } from '../utils/savingsGoal';
+import type { RegisterPreset } from './QuickRegister';
 import { supabase } from '../services/supabase';
 import { formatCOP, haptic, getCycleLabel, getBogotaDateParts, formatDisplay, parseAmount } from '../utils/format';
 import { usePrivacy } from '../context/PrivacyContext';
@@ -98,9 +107,11 @@ function getDiasTranscurridos(fechaStr: string): string {
 export default function WalletsView({
   focusSection = null,
   onFocusHandled,
+  onOpenRegister,
 }: {
   focusSection?: 'programados' | 'prestamos' | null;
   onFocusHandled?: () => void;
+  onOpenRegister?: (preset?: RegisterPreset | null) => void;
 } = {}) {
   const { maskCOP } = usePrivacy();
   const [saldos, setSaldos] = useState<Record<string, number>>(DEFAULT_SALDOS);
@@ -130,11 +141,14 @@ export default function WalletsView({
   const [syncResult, setSyncResult] = useState<string | null>(null);
   const [queueCount, setQueueCount] = useState<number>(0);
 
-  // Modales de carteras y ciclo de crédito
+  // Modales de carteras, ciclo de crédito, metas de ahorro y detalle de préstamo
   const [isWalletModalOpen, setIsWalletModalOpen] = useState(false);
   const [walletToEdit, setWalletToEdit] = useState<CarteraInfo | null>(null);
   const [isCreditCycleModalOpen, setIsCreditCycleModalOpen] = useState(false);
   const [selectedCreditCardWallet, setSelectedCreditCardWallet] = useState<CarteraInfo | null>(null);
+  const [selectedGoalWallet, setSelectedGoalWallet] = useState<CarteraInfo | null>(null);
+  const [selectedLoan, setSelectedLoan] = useState<Prestamo | null>(null);
+  const [transacciones, setTransacciones] = useState<Transaccion[]>(() => getTransacciones());
 
   // Sección colapsable de archivadas
   const [isArchivedCollapsed, setIsArchivedCollapsed] = useState(true);
@@ -203,6 +217,9 @@ export default function WalletsView({
       setLastUpdated(appData.timestamp);
       setRecurrentes(recList);
       setPrestamos(appData.prestamos || []);
+      if (appData.transacciones) {
+        setTransacciones(appData.transacciones);
+      }
       if (carterasRes.data && carterasRes.data.length > 0) {
         setCarterasDb(carterasRes.data.map((c: any, idx: number) => ({
           id: c.id,
@@ -219,6 +236,11 @@ export default function WalletsView({
           dia_corte: c.dia_corte != null ? Number(c.dia_corte) : null,
           dia_pago: c.dia_pago != null ? Number(c.dia_pago) : null,
           limite_credito: c.limite_credito != null ? Math.trunc(Number(c.limite_credito)) : null,
+          color_card: c.color_card || null,
+          meta_monto: c.meta_monto != null ? Math.trunc(Number(c.meta_monto)) : null,
+          meta_fecha_inicio: c.meta_fecha_inicio || null,
+          meta_fecha_objetivo: c.meta_fecha_objetivo || null,
+          ultimo_ajuste_at: c.ultimo_ajuste_at || null,
         })).sort((a, b) => (a.orden ?? 99) - (b.orden ?? 99)));
       }
     } finally {
@@ -263,6 +285,9 @@ export default function WalletsView({
       const custom = e as CustomEvent<any>;
       if (custom.detail?.prestamos) {
         setPrestamos(custom.detail.prestamos);
+      }
+      if (custom.detail?.transacciones) {
+        setTransacciones(custom.detail.transacciones);
       }
     };
     window.addEventListener('finanzas_appdata_updated', handleAppDataUpdated);
@@ -698,15 +723,6 @@ export default function WalletsView({
     }
   };
 
-  const handleOpenCobrar = (p: Prestamo) => {
-    haptic();
-    setPrestamoToCobrar(p);
-    setErrorCobro(null);
-    setCobrarFechaPago(getTodayBogotaStr());
-    const origenValido = carterasLiquidas.some(c => c.nombre === p.cuenta_origen);
-    setCobrarCuentaDestino(origenValido ? p.cuenta_origen : (carterasLiquidas[0]?.nombre || carterasDb[0]?.nombre || ''));
-  };
-
   const handleConfirmCobrar = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!prestamoToCobrar) return;
@@ -731,27 +747,6 @@ export default function WalletsView({
       setErrorCobro(err?.message || 'Error al cobrar el préstamo');
     } finally {
       setIsCobrandoPrestamo(false);
-    }
-  };
-
-  const handleDeletePrestamo = async (p: Prestamo) => {
-    haptic(50);
-    const confirmed = window.confirm(
-      `¿Deseas eliminar el registro del préstamo a "${p.deudor}" por ${maskCOP(p.monto)}?\n\nEsta acción revertirá las transacciones contables vinculadas.`
-    );
-    if (!confirmed) return;
-
-    try {
-      await deletePrestamo(p.id);
-      setAdjustSuccessMsg(`Préstamo de ${p.deudor} eliminado.`);
-      if (adjustMsgTimerRef.current) clearTimeout(adjustMsgTimerRef.current);
-      adjustMsgTimerRef.current = setTimeout(() => setAdjustSuccessMsg(null), 3000);
-      await fetchSaldos(true);
-    } catch (err: any) {
-      console.error('Error eliminando préstamo:', err);
-      setAdjustSuccessMsg(`Error: ${err?.message || 'No se pudo eliminar el préstamo'}`);
-      if (adjustMsgTimerRef.current) clearTimeout(adjustMsgTimerRef.current);
-      adjustMsgTimerRef.current = setTimeout(() => setAdjustSuccessMsg(null), 3000);
     }
   };
 
@@ -794,6 +789,49 @@ export default function WalletsView({
   }, [carterasDb, saldos]);
 
   const selectedMacroCat = CATALOG_GASTOS.find(c => c.nombre === recMacro) || CATALOG_GASTOS[0];
+
+  // Resumen consolidado de tarjetas de crédito activas
+  const creditCardsData = useMemo(() => {
+    const cards = walletItems
+      .filter(w => isCreditWallet(w.rawCartera))
+      .map(w => {
+        const syncedWallet: CarteraInfo = {
+          ...w.rawCartera,
+          saldo_actual: w.amount,
+          saldoActual: w.amount,
+          saldo: w.amount,
+        };
+        return {
+          item: w,
+          wallet: syncedWallet,
+          statement: computeCardStatement(syncedWallet, transacciones),
+        };
+      });
+
+    if (cards.length === 0) return null;
+
+    const totalPorPagar = cards.reduce((s, c) => s + c.statement.montoAPagar, 0);
+    const totalUsado = cards.reduce((s, c) => s + c.statement.saldoUsado, 0);
+    const totalLimite = cards.reduce((s, c) => s + c.statement.limite, 0);
+    const totalDisponible = cards.reduce((s, c) => s + c.statement.disponible, 0);
+    const pctGlobal = totalLimite > 0 ? Math.min(100, Math.max(0, (totalUsado / totalLimite) * 100)) : 0;
+
+    const sortedByDue = [...cards].sort((a, b) => {
+      const da = a.statement.cycle.diffDays >= 0 ? a.statement.cycle.diffDays : 999 - a.statement.cycle.diffDays;
+      const db = b.statement.cycle.diffDays >= 0 ? b.statement.cycle.diffDays : 999 - b.statement.cycle.diffDays;
+      return da - db;
+    });
+
+    return {
+      cards,
+      totalPorPagar,
+      totalUsado,
+      totalLimite,
+      totalDisponible,
+      pctGlobal,
+      proximo: sortedByDue[0],
+    };
+  }, [walletItems, transacciones]);
 
   return (
     <div className="max-w-2xl mx-auto px-4 pt-4 pb-28 space-y-4">
@@ -1250,56 +1288,49 @@ export default function WalletsView({
             ) : (
               prestamosPendientes.map(p => {
                 const diasTexto = getDiasTranscurridos(p.fecha_prestamo);
+                const inicial = (p.deudor.trim()[0] || '?').toUpperCase();
                 return (
                   <div
                     key={p.id}
-                    className="p-3.5 flex items-center justify-between gap-3 hover:bg-slate-50/50 dark:hover:bg-slate-800/30 transition"
+                    onClick={() => {
+                      haptic();
+                      setSelectedLoan(p);
+                    }}
+                    role="button"
+                    tabIndex={0}
+                    onKeyDown={e => {
+                      if (e.key === 'Enter' || e.key === ' ') {
+                        e.preventDefault();
+                        haptic();
+                        setSelectedLoan(p);
+                      }
+                    }}
+                    className="p-3.5 flex items-center justify-between gap-3 hover:bg-slate-50/70 dark:hover:bg-slate-800/40 transition cursor-pointer"
                   >
-                    <div className="min-w-0 flex-1">
-                      <div className="flex items-center gap-2 flex-wrap">
-                        <span className="text-xs sm:text-sm font-bold text-slate-900 dark:text-slate-100">
-                          {p.deudor}
-                        </span>
-                        <span className="px-2 py-0.5 rounded-md text-[10px] font-semibold bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300">
-                          {diasTexto}
-                        </span>
+                    <div className="flex items-center gap-3 min-w-0 flex-1">
+                      <div className="w-9 h-9 rounded-xl bg-blue-50 dark:bg-blue-950/50 text-blue-700 dark:text-blue-300 font-bold text-xs flex items-center justify-center flex-shrink-0">
+                        {inicial}
                       </div>
-                      <div className="flex items-center gap-2 mt-0.5 text-[11px] text-slate-500 dark:text-slate-400">
-                        <span>Origen: {p.cuenta_origen}</span>
-                        {p.nota && (
-                          <>
-                            <span>·</span>
-                            <span className="italic truncate max-w-[180px] sm:max-w-[260px]">{p.nota}</span>
-                          </>
-                        )}
+                      <div className="min-w-0 flex-1">
+                        <div className="flex items-center gap-2 flex-wrap">
+                          <span className="text-xs sm:text-sm font-bold text-slate-900 dark:text-slate-100 truncate">
+                            {p.deudor}
+                          </span>
+                          <span className="px-1.5 py-0.5 rounded-md text-[10px] font-bold bg-amber-50 dark:bg-amber-950/60 text-amber-700 dark:text-amber-300 border border-amber-200/80 dark:border-amber-800">
+                            Pendiente
+                          </span>
+                        </div>
+                        <p className="text-[11px] text-slate-500 dark:text-slate-400 truncate mt-0.5">
+                          {p.fecha_prestamo} · {diasTexto}
+                        </p>
                       </div>
                     </div>
 
-                    <div className="flex items-center gap-2.5">
+                    <div className="flex items-center gap-2 flex-shrink-0">
                       <span className="text-xs sm:text-sm font-bold font-mono tabular-nums text-slate-900 dark:text-slate-100">
                         {maskCOP(p.monto)}
                       </span>
-
-                      <button
-                        type="button"
-                        onClick={() => handleOpenCobrar(p)}
-                        className="px-2.5 py-1.5 rounded-xl text-xs font-bold text-emerald-700 dark:text-emerald-300 bg-emerald-50 hover:bg-emerald-100 dark:bg-emerald-950/60 dark:hover:bg-emerald-900/60 border border-emerald-200 dark:border-emerald-800 transition flex items-center gap-1 cursor-pointer active:scale-95 shadow-xs"
-                        title="Marcar como pagado / registrar cobro"
-                      >
-                        <Check size={12} />
-                        <span className="hidden sm:inline">Marcar Pagado</span>
-                        <span className="sm:hidden">Cobrar</span>
-                      </button>
-
-                      <button
-                        type="button"
-                        onClick={() => handleDeletePrestamo(p)}
-                        className="p-1.5 rounded-xl text-slate-400 hover:text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-950/40 dark:hover:text-rose-400 border border-transparent hover:border-rose-200 dark:hover:border-rose-900 transition cursor-pointer"
-                        title="Eliminar préstamo"
-                        aria-label={`Eliminar préstamo de ${p.deudor}`}
-                      >
-                        <Trash2 size={13} />
-                      </button>
+                      <ChevronRight size={15} className="text-slate-400" />
                     </div>
                   </div>
                 );
@@ -1332,36 +1363,45 @@ export default function WalletsView({
                     {prestamosPagados.map(p => (
                       <div
                         key={p.id}
-                        className="p-3.5 flex items-center justify-between gap-3 text-xs opacity-75 hover:opacity-100 transition"
+                        onClick={() => {
+                          haptic();
+                          setSelectedLoan(p);
+                        }}
+                        role="button"
+                        tabIndex={0}
+                        onKeyDown={e => {
+                          if (e.key === 'Enter' || e.key === ' ') {
+                            e.preventDefault();
+                            haptic();
+                            setSelectedLoan(p);
+                          }
+                        }}
+                        className="p-3.5 flex items-center justify-between gap-3 text-xs opacity-80 hover:opacity-100 transition cursor-pointer"
                       >
-                        <div className="min-w-0">
-                          <div className="flex items-center gap-2">
-                            <span className="font-bold text-slate-800 dark:text-slate-200 line-through">
-                              {p.deudor}
-                            </span>
-                            <span className="px-1.5 py-0.5 rounded text-[9px] font-bold bg-emerald-50 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-800">
-                              Pagado
-                            </span>
+                        <div className="flex items-center gap-2.5 min-w-0">
+                          <div className="w-8 h-8 rounded-xl bg-emerald-50 dark:bg-emerald-950/50 text-emerald-700 dark:text-emerald-300 font-bold text-xs flex items-center justify-center flex-shrink-0">
+                            {(p.deudor.trim()[0] || '?').toUpperCase()}
                           </div>
-                          <p className="text-[10px] text-slate-500 dark:text-slate-400 mt-0.5">
-                            Destino: {p.cuenta_destino || p.cuenta_origen}
-                            {p.fecha_pago ? ` · ${p.fecha_pago}` : ''}
-                            {p.nota ? ` · ${p.nota}` : ''}
-                          </p>
+                          <div className="min-w-0">
+                            <div className="flex items-center gap-2">
+                              <span className="font-bold text-slate-800 dark:text-slate-200 truncate">
+                                {p.deudor}
+                              </span>
+                              <span className="px-1.5 py-0.5 rounded text-[9px] font-bold bg-emerald-50 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-800">
+                                Pagado
+                              </span>
+                            </div>
+                            <p className="text-[10px] text-slate-500 dark:text-slate-400 mt-0.5 truncate">
+                              {p.fecha_pago || p.fecha_prestamo} · {p.cuenta_destino || p.cuenta_origen}
+                            </p>
+                          </div>
                         </div>
 
-                        <div className="flex items-center gap-2">
-                          <span className="font-mono font-bold text-slate-700 dark:text-slate-300">
+                        <div className="flex items-center gap-1.5 flex-shrink-0">
+                          <span className="font-mono font-bold tabular-nums text-slate-700 dark:text-slate-300">
                             {maskCOP(p.monto)}
                           </span>
-                          <button
-                            type="button"
-                            onClick={() => handleDeletePrestamo(p)}
-                            className="p-1.5 rounded-xl text-slate-400 hover:text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-950/40 dark:hover:text-rose-400 transition cursor-pointer"
-                            title="Eliminar historial de préstamo"
-                          >
-                            <Trash2 size={12} />
-                          </button>
+                          <ChevronRight size={14} className="text-slate-400" />
                         </div>
                       </div>
                     ))}
@@ -1372,6 +1412,109 @@ export default function WalletsView({
           </div>
         )}
       </div>
+
+      {/* SECCIÓN VISUAL: Tarjetas de Crédito Activas */}
+      {creditCardsData && (
+        <div className="space-y-3">
+          {/* Tarjeta resumen consolidada */}
+          <div className="rounded-2xl bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800 p-4 shadow-sm space-y-3">
+            <div className="flex items-start justify-between gap-3">
+              <div>
+                <p className="text-[11px] font-semibold text-slate-500 dark:text-slate-400">
+                  Tarjetas de crédito · Por pagar
+                </p>
+                <p className="text-2xl font-bold tabular-nums text-slate-900 dark:text-slate-100 mt-0.5">
+                  {maskCOP(creditCardsData.totalPorPagar)}
+                </p>
+              </div>
+              {creditCardsData.proximo && (
+                <div className="text-right">
+                  <p className="text-[10px] font-semibold text-slate-500 dark:text-slate-400">Próximo pago</p>
+                  <p className="text-xs font-bold text-blue-700 dark:text-blue-400">
+                    {creditCardsData.proximo.statement.cycle.diffDays > 1
+                      ? `Vence en ${creditCardsData.proximo.statement.cycle.diffDays} días`
+                      : creditCardsData.proximo.statement.cycle.diffDays === 1
+                        ? 'Vence mañana'
+                        : creditCardsData.proximo.statement.cycle.diffDays === 0
+                          ? 'Vence hoy'
+                          : `Venció hace ${Math.abs(creditCardsData.proximo.statement.cycle.diffDays)} d`}
+                  </p>
+                </div>
+              )}
+            </div>
+
+            {creditCardsData.totalLimite > 0 && (
+              <div className="space-y-1.5">
+                <div className="flex items-center justify-between text-[11px] font-semibold">
+                  <span className="text-slate-600 dark:text-slate-400 tabular-nums">
+                    Crédito usado {Math.round(creditCardsData.pctGlobal)}%
+                  </span>
+                  <span className="text-emerald-700 dark:text-emerald-400 tabular-nums">
+                    Disponible {maskCOP(creditCardsData.totalDisponible)}
+                  </span>
+                </div>
+                <ProgressBar pct={creditCardsData.pctGlobal} label="Uso global de tarjetas de crédito" />
+              </div>
+            )}
+          </div>
+
+          {/* Tarjetas visuales individuales */}
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            {creditCardsData.cards.map(({ wallet, statement }) => {
+              const d = statement.cycle.diffDays;
+              const dueLabel =
+                d > 1 ? `Vence en ${d} días` : d === 1 ? 'Vence mañana' : d === 0 ? 'Vence hoy' : `Venció hace ${Math.abs(d)} d`;
+              return (
+                <button
+                  key={wallet.id}
+                  type="button"
+                  onClick={() => {
+                    haptic();
+                    setSelectedCreditCardWallet(wallet);
+                    setIsCreditCycleModalOpen(true);
+                  }}
+                  className="text-left rounded-2xl overflow-hidden bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800 shadow-sm hover:shadow-md transition cursor-pointer"
+                >
+                  <div className="p-2 pb-0">
+                    <CreditCardVisual
+                      nombre={wallet.nombre}
+                      colorKey={wallet.color_card}
+                      disponible={statement.disponible}
+                      pctUsado={statement.pctUsado}
+                      hasLimit={statement.limite > 0}
+                      formatMoney={maskCOP}
+                    />
+                  </div>
+                  <div className="px-3.5 py-2.5 flex items-center justify-between gap-2">
+                    <div className="min-w-0">
+                      <span
+                        className={`inline-block text-[10px] font-bold px-2 py-0.5 rounded-full ${
+                          d <= 1
+                            ? 'bg-rose-50 text-rose-700 dark:bg-rose-950/50 dark:text-rose-300'
+                            : d <= 5
+                              ? 'bg-amber-50 text-amber-700 dark:bg-amber-950/50 dark:text-amber-300'
+                              : 'bg-emerald-50 text-emerald-700 dark:bg-emerald-950/50 dark:text-emerald-300'
+                        }`}
+                      >
+                        {dueLabel}
+                      </span>
+                      <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-1 truncate">
+                        Corte día {wallet.dia_corte ?? 15} · Pago {statement.cycle.pagoCorto}
+                      </p>
+                    </div>
+                    <div className="text-right flex-shrink-0">
+                      <p className="text-[10px] text-slate-500 dark:text-slate-400">A pagar</p>
+                      <p className="text-sm font-bold tabular-nums text-slate-900 dark:text-slate-100">
+                        {maskCOP(statement.montoAPagar)}
+                      </p>
+                    </div>
+                  </div>
+                </button>
+              );
+            })}
+          </div>
+        </div>
+      )}
 
       {/* Lista de 9 carteras en orden numérico establecido */}
       <div className="space-y-3">
@@ -1447,6 +1590,45 @@ export default function WalletsView({
                         Corte: día {wallet.rawCartera.dia_corte ?? 15} · Paga: día {wallet.rawCartera.dia_pago ?? 5}
                       </span>
                     </button>
+                  )}
+                  {/* Meta de ahorro para bolsillos / cuentas remuneradas */}
+                  {isSavingsWallet(wallet.rawCartera) && (
+                    <div className="mt-1.5 space-y-1">
+                      {hasGoal(wallet.rawCartera) ? (() => {
+                        const g = computeSavingsGoal(wallet.rawCartera, wallet.amount);
+                        return (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              haptic();
+                              setSelectedGoalWallet(wallet.rawCartera);
+                            }}
+                            className="w-full max-w-[220px] text-left group cursor-pointer"
+                            title="Ver detalle de meta de ahorro"
+                          >
+                            <div className="flex items-center justify-between text-[10px] font-semibold text-slate-600 dark:text-slate-400 mb-0.5">
+                              <span className="truncate">Meta: {maskCOP(g.meta)}</span>
+                              <span className="tabular-nums text-blue-600 dark:text-blue-400 ml-1">
+                                {Math.round(g.pct)}%
+                              </span>
+                            </div>
+                            <ProgressBar pct={g.pct} label={`Meta de ${wallet.name}`} />
+                          </button>
+                        );
+                      })() : (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            haptic();
+                            setSelectedGoalWallet(wallet.rawCartera);
+                          }}
+                          className="px-2 py-0.5 rounded-full bg-emerald-50 hover:bg-emerald-100 dark:bg-emerald-950/50 border border-emerald-200 dark:border-emerald-800 text-[10px] font-bold text-emerald-700 dark:text-emerald-300 inline-flex items-center gap-1 cursor-pointer"
+                        >
+                          <Target size={10} />
+                          <span>Fijar meta</span>
+                        </button>
+                      )}
+                    </div>
                   )}
                 </div>
 
@@ -1737,9 +1919,38 @@ export default function WalletsView({
             setSelectedCreditCardWallet(null);
           }}
           wallet={selectedCreditCardWallet}
+          carteras={carterasDb}
+          transacciones={transacciones}
+          onOpenRegister={onOpenRegister}
           onUpdated={() => fetchSaldos(true)}
         />
       )}
+
+      {/* Modal de Meta de Ahorro */}
+      {selectedGoalWallet && (
+        <SavingsGoalModal
+          isOpen={Boolean(selectedGoalWallet)}
+          onClose={() => setSelectedGoalWallet(null)}
+          wallet={selectedGoalWallet}
+          saldoActual={saldos[selectedGoalWallet.nombre] ?? selectedGoalWallet.saldo_actual ?? 0}
+          onOpenRegister={onOpenRegister}
+          onUpdated={() => fetchSaldos(true)}
+        />
+      )}
+
+      {/* Modal de Detalle de Préstamo (SIN abonos parciales) */}
+      <LoanDetailModal
+        isOpen={Boolean(selectedLoan)}
+        onClose={() => setSelectedLoan(null)}
+        prestamo={selectedLoan}
+        carterasLiquidas={carterasLiquidas}
+        onUpdated={msg => {
+          setAdjustSuccessMsg(msg);
+          if (adjustMsgTimerRef.current) clearTimeout(adjustMsgTimerRef.current);
+          adjustMsgTimerRef.current = setTimeout(() => setAdjustSuccessMsg(null), 3500);
+          void fetchSaldos(true);
+        }}
+      />
 
       {/* Modal: Registrar Nuevo Préstamo */}
       {isModalNewPrestamoOpen && (

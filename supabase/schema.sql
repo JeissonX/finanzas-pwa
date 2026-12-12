@@ -23,6 +23,15 @@ CREATE TABLE IF NOT EXISTS public.carteras (
     icono TEXT DEFAULT '💳',
     orden INT NOT NULL DEFAULT 99,
     permite_gasto BOOLEAN NOT NULL DEFAULT true,
+    activa BOOLEAN NOT NULL DEFAULT true,
+    dia_corte INT,
+    dia_pago INT,
+    limite_credito NUMERIC,
+    color_card TEXT,
+    meta_monto NUMERIC,
+    meta_fecha_inicio DATE,
+    meta_fecha_objetivo DATE,
+    ultimo_ajuste_at TIMESTAMPTZ,
     created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
     updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
     CONSTRAINT uq_carteras_user_nombre UNIQUE (user_id, nombre),
@@ -61,6 +70,8 @@ CREATE TABLE IF NOT EXISTS public.catalogo_categorias (
     orden INTEGER NOT NULL DEFAULT 99,
     medio_pago_sugerido TEXT,
     cuenta_defecto TEXT,
+    color TEXT,
+    icono TEXT,
     created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
     updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
     CONSTRAINT uq_catalogo_user_tipo_macro_sub UNIQUE (user_id, tipo, macro_categoria, subcategoria),
@@ -81,6 +92,15 @@ CREATE TABLE IF NOT EXISTS public.gastos_recurrentes (
     ultimo_ciclo_ejecutado TEXT,
     created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
     CONSTRAINT gastos_recurrentes_monto_pesos_enteros CHECK (monto = trunc(monto) AND monto > 0)
+);
+
+-- 2.4b Omisiones puntuales de gastos recurrentes por ciclo Corte 25
+CREATE TABLE IF NOT EXISTS public.gastos_recurrentes_omitidos (
+    user_id UUID NOT NULL DEFAULT auth.uid() REFERENCES auth.users(id) ON DELETE CASCADE,
+    recurrente_id TEXT NOT NULL REFERENCES public.gastos_recurrentes(id) ON DELETE CASCADE,
+    ciclo TEXT NOT NULL,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    PRIMARY KEY (user_id, recurrente_id, ciclo)
 );
 
 -- 2.5 Histórico de Patrimonio Neto
@@ -282,9 +302,17 @@ BEGIN
     -- Días reales en el mes actual en Bogotá (soporta bisiestos y meses cortos)
     v_days_in_month := EXTRACT(DAY FROM (DATE_TRUNC('month', v_now_bogota) + INTERVAL '1 month - 1 day'))::INT;
 
-    FOR v_rec IN 
-        SELECT * FROM public.gastos_recurrentes
-        WHERE activo = true AND user_id = v_user_id
+    FOR v_rec IN
+        SELECT r.* FROM public.gastos_recurrentes r
+        WHERE r.activo = true
+          AND r.user_id = v_user_id
+          AND NOT EXISTS (
+              SELECT 1
+              FROM public.gastos_recurrentes_omitidos o
+              WHERE o.user_id = r.user_id
+                AND o.recurrente_id = r.id
+                AND o.ciclo = v_cycle_id
+          )
         FOR UPDATE
     LOOP
         v_effective_day := LEAST(v_rec.dia_pago, v_days_in_month);

@@ -12,10 +12,12 @@ import type {
   CarteraInfo,
   CatalogoItem,
   GastoRecurrente,
+  GastoRecurrenteOmitido,
   PresupuestoItem,
   TabNavegacion,
   Transaccion,
 } from '../types/finance';
+import type { RegisterPreset } from './QuickRegister';
 
 export type CarterasFocus = 'programados' | 'prestamos';
 
@@ -24,9 +26,11 @@ interface HomeViewProps {
   carteras: CarteraInfo[];
   presupuestos: PresupuestoItem[];
   gastosRecurrentes: GastoRecurrente[];
+  gastosRecurrentesOmitidos?: GastoRecurrenteOmitido[];
   catalogo: CatalogoItem[];
   cicloActivo: string;
   onNavigate: (tab: TabNavegacion, focus?: CarterasFocus) => void;
+  onOpenRegister?: (preset?: RegisterPreset | null) => void;
 }
 
 function SectionHeader({
@@ -116,9 +120,11 @@ export default function HomeView({
   carteras,
   presupuestos,
   gastosRecurrentes,
+  gastosRecurrentesOmitidos,
   catalogo,
   cicloActivo,
   onNavigate,
+  onOpenRegister,
 }: HomeViewProps) {
   const { maskCOP } = usePrivacy();
   const [cardModalOpen, setCardModalOpen] = useState(false);
@@ -130,10 +136,11 @@ export default function HomeView({
         carteras,
         presupuestos,
         gastosRecurrentes,
+        gastosRecurrentesOmitidos,
         catalogo,
         cicloActivo,
       }),
-    [transacciones, carteras, presupuestos, gastosRecurrentes, catalogo, cicloActivo],
+    [transacciones, carteras, presupuestos, gastosRecurrentes, gastosRecurrentesOmitidos, catalogo, cicloActivo],
   );
 
   const tarjeta = m.tarjeta;
@@ -335,7 +342,9 @@ export default function HomeView({
           isOpen={cardModalOpen}
           onClose={() => setCardModalOpen(false)}
           wallet={tarjeta.wallet}
+          carteras={carteras}
           transacciones={transacciones}
+          onOpenRegister={onOpenRegister}
           onUpdated={() => {
             void fetchAppData(true);
           }}

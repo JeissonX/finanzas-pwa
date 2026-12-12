@@ -1,106 +1,118 @@
 import { useState, useEffect, useMemo } from 'react';
 import {
   X,
-  CreditCard,
   Calendar,
-  Clock,
   ShoppingBag,
   SlidersHorizontal,
   Check,
   RefreshCw,
+  ArrowRightLeft,
+  CheckCircle2,
 } from 'lucide-react';
 import type { CarteraInfo, Transaccion } from '../types/finance';
-import { updateCartera, getTransacciones } from '../services/api';
-import { formatCOP, haptic } from '../utils/format';
+import {
+  updateCartera,
+  updateCarteraMetaOrVisual,
+  getTransacciones,
+  saveTransaction,
+  fetchAppData,
+} from '../services/api';
+import { formatCOP, formatDisplay, parseAmount, haptic } from '../utils/format';
+import { computeCardStatement, getWalletSaldo } from '../utils/creditCardCycle';
+import { toBogotaDateStr, getTodayBogotaStr } from '../utils/periodFilter';
+import { CARD_THEMES, DEFAULT_CARD_THEME_KEY } from './ui/cardThemes';
+import CreditCardVisual from './ui/CreditCardVisual';
+import type { RegisterPreset } from './QuickRegister';
 
 interface CreditCardCycleModalProps {
   isOpen: boolean;
   onClose: () => void;
   wallet: CarteraInfo;
+  carteras?: CarteraInfo[];
   transacciones?: Transaccion[];
   onUpdated?: () => void;
+  onOpenRegister?: (preset?: RegisterPreset | null) => void;
 }
 
-const MONTH_NAMES = [
-  'Enero',
-  'Febrero',
-  'Marzo',
-  'Abril',
-  'Mayo',
-  'Junio',
-  'Julio',
-  'Agosto',
-  'Septiembre',
-  'Octubre',
-  'Noviembre',
-  'Diciembre',
-];
+const SHORT_MONTHS = ['Ene', 'Feb', 'Mar', 'Abr', 'May', 'Jun', 'Jul', 'Ago', 'Sep', 'Oct', 'Nov', 'Dic'];
 
-const SHORT_MONTHS = [
-  'Ene',
-  'Feb',
-  'Mar',
-  'Abr',
-  'May',
-  'Jun',
-  'Jul',
-  'Ago',
-  'Sep',
-  'Oct',
-  'Nov',
-  'Dic',
-];
-
-function getBogotaDateParts() {
-  const formatter = new Intl.DateTimeFormat('en-US', {
-    timeZone: 'America/Bogota',
-    year: 'numeric',
-    month: 'numeric',
-    day: 'numeric',
-  });
-  const parts = formatter.formatToParts(new Date());
-  const get = (t: string) => parseInt(parts.find(p => p.type === t)?.value || '0', 10);
-  return {
-    year: get('year'),
-    month: get('month'), // 1 a 12
-    day: get('day'),
-  };
+function isLiquidOrigin(c: CarteraInfo): boolean {
+  if (c.activa === false) return false;
+  const t = (c.tipo || '').toLowerCase();
+  return t === 'debito' || t === 'efectivo' || t === 'remunerado' || t === 'inversion';
 }
 
-function formatBogotaDateOnly(dateStrOrObj: string | Date): string {
-  const d = typeof dateStrOrObj === 'string' ? new Date(dateStrOrObj) : dateStrOrObj;
-  return new Intl.DateTimeFormat('en-CA', { timeZone: 'America/Bogota' }).format(d);
+function formatUltimoAjuste(iso?: string | null): string {
+  if (!iso) return 'Sin registro de conciliación';
+  const dStr = toBogotaDateStr(iso);
+  if (!dStr) return 'Sin registro de conciliación';
+  const todayStr = getTodayBogotaStr();
+  if (dStr === todayStr) return 'Actualizado hoy';
+  const [y1, m1, d1] = dStr.split('-').map(Number);
+  const [y2, m2, d2] = todayStr.split('-').map(Number);
+  const diff = Math.round((Date.UTC(y2, m2 - 1, d2) - Date.UTC(y1, m1 - 1, d1)) / (24 * 60 * 60 * 1000));
+  if (diff === 1) return 'Actualizado ayer';
+  if (diff > 1) return `Actualizado hace ${diff} días`;
+  return `Actualizado el ${dStr}`;
 }
 
 export default function CreditCardCycleModal({
   isOpen,
   onClose,
   wallet,
+  carteras = [],
   transacciones,
   onUpdated,
+  onOpenRegister,
 }: CreditCardCycleModalProps) {
   const diaCorteActual = wallet.dia_corte ?? 15;
   const diaPagoActual = wallet.dia_pago ?? 5;
 
-  // Estado para edición rápida de ciclo
   const [editCorte, setEditCorte] = useState<number>(diaCorteActual);
   const [editPago, setEditPago] = useState<number>(diaPagoActual);
   const [isEditingCycle, setIsEditingCycle] = useState(false);
   const [savingCycle, setSavingCycle] = useState(false);
-  const [cycleSavedSuccess, setCycleSavedSuccess] = useState(false);
+
+  const [cardColor, setCardColor] = useState<string>(wallet.color_card || DEFAULT_CARD_THEME_KEY);
+  const [savingColor, setSavingColor] = useState(false);
+
+  // Flujo "Marcar como pagado"
+  const [showPayForm, setShowPayForm] = useState(false);
+  const [payOrigin, setPayOrigin] = useState('Lulo Principal (Cuenta)');
+  const [paying, setPaying] = useState(false);
+
+  // Flujo "Actualizar crédito usado"
+  const [showAdjustForm, setShowAdjustForm] = useState(false);
+  const [usedInput, setUsedInput] = useState('');
+  const [adjusting, setAdjusting] = useState(false);
+
+  const [feedback, setFeedback] = useState<{ text: string; isError?: boolean } | null>(null);
+
+  const liquidOptions = useMemo(() => {
+    const list = carteras.filter(isLiquidOrigin);
+    return list.length > 0 ? list : [{ id: 'Lulo Principal (Cuenta)', nombre: 'Lulo Principal (Cuenta)', tipo: 'debito' } as CarteraInfo];
+  }, [carteras]);
 
   useEffect(() => {
     if (isOpen) {
       setEditCorte(wallet.dia_corte ?? 15);
       setEditPago(wallet.dia_pago ?? 5);
+      setCardColor(wallet.color_card || DEFAULT_CARD_THEME_KEY);
       setIsEditingCycle(false);
-      setCycleSavedSuccess(false);
+      setShowPayForm(false);
+      setShowAdjustForm(false);
+      setFeedback(null);
+      const preferred =
+        liquidOptions.find(c => c.nombre.toLowerCase().includes('lulo principal'))?.nombre ||
+        liquidOptions[0]?.nombre ||
+        'Lulo Principal (Cuenta)';
+      setPayOrigin(preferred);
     }
-  }, [isOpen, wallet.dia_corte, wallet.dia_pago]);
+  }, [isOpen, wallet.dia_corte, wallet.dia_pago, wallet.color_card, liquidOptions]);
 
-  // Cierre con Escape
   useEffect(() => {
     if (!isOpen) return;
+    window.dispatchEvent(new CustomEvent('finanzas_modal_toggle', { detail: 1 }));
     const handleKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
         haptic();
@@ -108,145 +120,145 @@ export default function CreditCardCycleModal({
       }
     };
     window.addEventListener('keydown', handleKeyDown);
-    return () => window.removeEventListener('keydown', handleKeyDown);
+    return () => {
+      window.removeEventListener('keydown', handleKeyDown);
+      window.dispatchEvent(new CustomEvent('finanzas_modal_toggle', { detail: -1 }));
+    };
   }, [isOpen, onClose]);
 
-  // Obtener transacciones si no se pasan por props
   const allTxs = useMemo(() => {
     if (transacciones && transacciones.length > 0) return transacciones;
     return getTransacciones();
   }, [transacciones]);
 
-  // Cálculo del Período de Corte y Facturación (hora Colombia)
-  const cycleData = useMemo(() => {
-    const { year, month, day } = getBogotaDateParts();
-    const diaCorte = editCorte;
-    const diaPago = editPago;
+  const statement = useMemo(
+    () =>
+      computeCardStatement(wallet, allTxs, {
+        diaCorte: editCorte,
+        diaPago: editPago,
+      }),
+    [wallet, allTxs, editCorte, editPago],
+  );
 
-    let startYear: number;
-    let startMonth: number;
-    let startDay: number;
+  const { cycle, consumos, totalPagar, saldoUsado, limite, disponible, pctUsado, montoAPagar } = statement;
 
-    let endYear: number;
-    let endMonth: number;
-    let endDay: number;
-
-    let payYear: number;
-    let payMonth: number;
-    let payDay: number;
-
-    if (day <= diaCorte) {
-      // Corte inició el día dia_corte + 1 del mes anterior
-      // Cierra el día dia_corte de este mes
-      // Fecha de pago: dia_pago de este mes
-      startYear = month === 1 ? year - 1 : year;
-      startMonth = month === 1 ? 12 : month - 1;
-      const maxDaysStart = new Date(startYear, startMonth, 0).getDate();
-      startDay = Math.min(diaCorte + 1, maxDaysStart);
-
-      endYear = year;
-      endMonth = month;
-      const maxDaysEnd = new Date(endYear, endMonth, 0).getDate();
-      endDay = Math.min(diaCorte, maxDaysEnd);
-
-      payYear = year;
-      payMonth = month;
-      const maxDaysPay = new Date(payYear, payMonth, 0).getDate();
-      payDay = Math.min(diaPago, maxDaysPay);
-    } else {
-      // Corte inició el día dia_corte + 1 de este mes
-      // Cierra el día dia_corte del mes siguiente
-      // Fecha de pago: dia_pago del mes siguiente
-      startYear = year;
-      startMonth = month;
-      const maxDaysStart = new Date(startYear, startMonth, 0).getDate();
-      startDay = Math.min(diaCorte + 1, maxDaysStart);
-
-      endYear = month === 12 ? year + 1 : year;
-      endMonth = month === 12 ? 1 : month + 1;
-      const maxDaysEnd = new Date(endYear, endMonth, 0).getDate();
-      endDay = Math.min(diaCorte, maxDaysEnd);
-
-      payYear = month === 12 ? year + 1 : year;
-      payMonth = month === 12 ? 1 : month + 1;
-      const maxDaysPay = new Date(payYear, payMonth, 0).getDate();
-      payDay = Math.min(diaPago, maxDaysPay);
+  const handleSelectColor = async (key: string) => {
+    haptic();
+    const prev = cardColor;
+    setCardColor(key);
+    setSavingColor(true);
+    try {
+      await updateCarteraMetaOrVisual(wallet.id, { color_card: key });
+      onUpdated?.();
+    } catch (err: any) {
+      setCardColor(prev);
+      setFeedback({ text: err?.message || 'No se pudo actualizar el color.', isError: true });
+    } finally {
+      setSavingColor(false);
     }
+  };
 
-    const startDateStr = `${startYear}-${String(startMonth).padStart(2, '0')}-${String(startDay).padStart(2, '0')}`;
-    const endDateStr = `${endYear}-${String(endMonth).padStart(2, '0')}-${String(endDay).padStart(2, '0')}`;
+  const handleConfirmPay = async () => {
+    if (montoAPagar <= 0) return;
+    setPaying(true);
+    haptic(40);
+    setFeedback(null);
+    try {
+      const tx: Transaccion = {
+        id: crypto.randomUUID(),
+        fecha: new Date().toISOString(),
+        tipo: 'TRANSFERENCIA',
+        monto: Math.trunc(montoAPagar),
+        cuenta: payOrigin,
+        cuentaOrigen: payOrigin,
+        cuentaDestino: wallet.nombre,
+        macro: 'Movimientos Propios',
+        categoria: 'Movimientos Propios',
+        macroCategoria: 'Movimientos Propios',
+        sub: 'Pago Tarjeta de Crédito',
+        subcategoria: 'Pago Tarjeta de Crédito',
+        detalle: `Pago ${wallet.nombre} (${cycle.periodoLegible})`,
+        comentario: `Pago ${wallet.nombre} (${cycle.periodoLegible})`,
+        sincronizado: false,
+      };
+      await saveTransaction(tx);
+      await fetchAppData(true);
+      setShowPayForm(false);
+      setFeedback({ text: `Pago de ${formatCOP(montoAPagar)} registrado desde ${payOrigin}.` });
+      onUpdated?.();
+    } catch (err: any) {
+      setFeedback({ text: err?.message || 'Error registrando el pago.', isError: true });
+    } finally {
+      setPaying(false);
+    }
+  };
 
-    // Cálculo de días restantes de pago
-    const todayUtc = Date.UTC(year, month - 1, day);
-    const payUtc = Date.UTC(payYear, payMonth - 1, payDay);
-    const diffDays = Math.round((payUtc - todayUtc) / (1000 * 60 * 60 * 24));
+  const handleOpenAdjust = () => {
+    haptic();
+    setUsedInput(saldoUsado > 0 ? formatDisplay(String(saldoUsado)) : '0');
+    setShowAdjustForm(prev => !prev);
+  };
 
-    const fechaPagoLegible = `${payDay} de ${MONTH_NAMES[payMonth - 1]} de ${payYear}`;
-    const periodoLegible = `${startDay} ${SHORT_MONTHS[startMonth - 1]} – ${endDay} ${SHORT_MONTHS[endMonth - 1]}`;
+  const handleConfirmAdjust = async () => {
+    const nuevoUsado = Math.max(0, Math.trunc(parseAmount(usedInput)));
+    const saldoActual = getWalletSaldo(wallet);
+    // En TC, deuda se guarda como saldo negativo
+    const targetSaldo = -nuevoUsado;
+    const diferencia = targetSaldo - saldoActual;
 
-    return {
-      startDateStr,
-      endDateStr,
-      periodoLegible,
-      fechaPagoLegible,
-      diffDays,
-      startDay,
-      startMonth,
-      endDay,
-      endMonth,
-      payDay,
-      payMonth,
-      payYear,
-    };
-  }, [editCorte, editPago]);
+    setAdjusting(true);
+    haptic(45);
+    setFeedback(null);
+    try {
+      if (diferencia !== 0) {
+        const faltaba = diferencia < 0;
+        const tx: Transaccion = {
+          id: crypto.randomUUID(),
+          fecha: new Date().toISOString(),
+          tipo: 'AJUSTE',
+          monto: Math.abs(diferencia),
+          cuenta: wallet.nombre,
+          cuentaOrigen: faltaba ? wallet.nombre : undefined,
+          cuentaDestino: faltaba ? undefined : wallet.nombre,
+          macro: 'Ajuste / Conciliación',
+          categoria: 'Ajuste / Conciliación',
+          macroCategoria: 'Ajuste / Conciliación',
+          sub: faltaba ? 'Descuadre de Saldo' : 'Sobrante de Saldo',
+          subcategoria: faltaba ? 'Descuadre de Saldo' : 'Sobrante de Saldo',
+          detalle: `Conciliación crédito usado (${formatCOP(nuevoUsado)})`,
+          comentario: `Conciliación crédito usado (${formatCOP(nuevoUsado)})`,
+          sincronizado: false,
+        };
+        await saveTransaction(tx);
+      }
+      await updateCarteraMetaOrVisual(wallet.id, {
+        ultimo_ajuste_at: new Date().toISOString(),
+      });
+      await fetchAppData(true);
+      setShowAdjustForm(false);
+      setFeedback({ text: `Crédito usado conciliado en ${formatCOP(nuevoUsado)}.` });
+      onUpdated?.();
+    } catch (err: any) {
+      setFeedback({ text: err?.message || 'No se pudo actualizar el crédito usado.', isError: true });
+    } finally {
+      setAdjusting(false);
+    }
+  };
 
-  // Consumos del corte
-  const consumosDelCorte = useMemo(() => {
-    return allTxs
-      .filter(t => {
-        if (t.tipo !== 'GASTO') return false;
-        const isMatchWallet =
-          (t.cuenta && (t.cuenta === wallet.nombre || t.cuenta === wallet.id)) ||
-          (t.cuentaOrigen && (t.cuentaOrigen === wallet.nombre || t.cuentaOrigen === wallet.id));
-        if (!isMatchWallet) return false;
-        const tDateStr = formatBogotaDateOnly(t.fecha);
-        return tDateStr >= cycleData.startDateStr && tDateStr <= cycleData.endDateStr;
-      })
-      .sort((a, b) => new Date(b.fecha).getTime() - new Date(a.fecha).getTime());
-  }, [allTxs, wallet.nombre, wallet.id, cycleData.startDateStr, cycleData.endDateStr]);
-
-  // 1. Total a pagar en este corte
-  const totalPagarEnCorte = useMemo(() => {
-    return consumosDelCorte.reduce((sum, t) => sum + (Number(t.monto) || 0), 0);
-  }, [consumosDelCorte]);
-
-  // 3. Cupo Disponible y Utilización
-  const limiteCredito = wallet.limite_credito ?? 0;
-  // En las cuentas de crédito, si el saldo_actual es negativo representa deuda total
-  const saldoConsumidoTotal =
-    wallet.saldo_actual != null && wallet.saldo_actual < 0
-      ? Math.abs(wallet.saldo_actual)
-      : Math.max(0, totalPagarEnCorte);
-
-  const cupoDisponible = limiteCredito > 0 ? Math.max(0, limiteCredito - saldoConsumidoTotal) : 0;
-  const pctUtilizacion =
-    limiteCredito > 0 ? Math.min(100, Math.max(0, (saldoConsumidoTotal / limiteCredito) * 100)) : 0;
-
-  // Handler para guardar cambios rápidos de días de corte/pago
   const handleSaveQuickCycle = async () => {
     setSavingCycle(true);
     haptic(40);
+    setFeedback(null);
     try {
       await updateCartera(wallet.id, {
         dia_corte: editCorte,
         dia_pago: editPago,
       });
-      setCycleSavedSuccess(true);
-      setTimeout(() => setCycleSavedSuccess(false), 3000);
       setIsEditingCycle(false);
+      setFeedback({ text: 'Ciclo de facturación actualizado.' });
       onUpdated?.();
-    } catch (err) {
-      console.error('Error guardando nuevo ciclo:', err);
+    } catch (err: any) {
+      setFeedback({ text: err?.message || 'Error guardando el ciclo.', isError: true });
     } finally {
       setSavingCycle(false);
     }
@@ -256,32 +268,28 @@ export default function CreditCardCycleModal({
 
   let badgeDiasColor = 'bg-slate-100 text-slate-700 dark:bg-slate-800 dark:text-slate-300 border-slate-200 dark:border-slate-700';
   let badgeDiasText = '';
-
-  if (cycleData.diffDays > 5) {
+  if (cycle.diffDays > 5) {
     badgeDiasColor = 'bg-emerald-50 text-emerald-700 dark:bg-emerald-950/40 dark:text-emerald-300 border-emerald-200 dark:border-emerald-800';
-    badgeDiasText = `Faltan ${cycleData.diffDays} días`;
-  } else if (cycleData.diffDays > 1) {
+    badgeDiasText = `Vence en ${cycle.diffDays} días`;
+  } else if (cycle.diffDays > 1) {
     badgeDiasColor = 'bg-amber-50 text-amber-700 dark:bg-amber-950/40 dark:text-amber-300 border-amber-200 dark:border-amber-800';
-    badgeDiasText = `Faltan ${cycleData.diffDays} días`;
-  } else if (cycleData.diffDays === 1) {
+    badgeDiasText = `Vence en ${cycle.diffDays} días`;
+  } else if (cycle.diffDays === 1) {
     badgeDiasColor = 'bg-rose-50 text-rose-700 dark:bg-rose-950/40 dark:text-rose-300 border-rose-200 dark:border-rose-800';
     badgeDiasText = 'Vence mañana';
-  } else if (cycleData.diffDays === 0) {
+  } else if (cycle.diffDays === 0) {
     badgeDiasColor = 'bg-rose-600 text-white border-rose-700';
     badgeDiasText = 'Vence hoy';
-  } else if (cycleData.diffDays === -1) {
-    badgeDiasColor = 'bg-rose-100 text-rose-800 dark:bg-rose-950/60 dark:text-rose-200 border-rose-300';
-    badgeDiasText = 'Venció ayer';
   } else {
     badgeDiasColor = 'bg-rose-100 text-rose-800 dark:bg-rose-950/60 dark:text-rose-200 border-rose-300';
-    badgeDiasText = `Venció hace ${Math.abs(cycleData.diffDays)} días`;
+    badgeDiasText = `Venció hace ${Math.abs(cycle.diffDays)} días`;
   }
 
   return (
     <div
       className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/60 backdrop-blur-sm animate-fade-in"
       onClick={e => {
-        if (e.target === e.currentTarget && !savingCycle) {
+        if (e.target === e.currentTarget && !savingCycle && !paying && !adjusting) {
           haptic();
           onClose();
         }
@@ -290,28 +298,17 @@ export default function CreditCardCycleModal({
       aria-modal="true"
       aria-labelledby="credit-cycle-title"
     >
-      <div className="w-full max-w-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-3xl shadow-2xl overflow-hidden flex flex-col max-h-[92vh]">
-        {/* Cabecera del modal */}
-        <div className="p-4 sm:p-5 border-b border-slate-100 dark:border-slate-800 flex items-center justify-between">
-          <div className="flex items-center gap-3">
-            <div className="w-10 h-10 rounded-2xl bg-indigo-50 dark:bg-indigo-950/50 border border-indigo-200 dark:border-indigo-800/60 flex items-center justify-center text-lg shadow-sm">
-              <CreditCard size={20} className="text-indigo-600 dark:text-indigo-400" />
-            </div>
-            <div>
-              <div className="flex items-center gap-2">
-                <h2 id="credit-cycle-title" className="text-sm sm:text-base font-black text-slate-900 dark:text-slate-100">
-                  {wallet.nombre}
-                </h2>
-                <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-indigo-100 dark:bg-indigo-900/60 text-indigo-700 dark:text-indigo-300">
-                  1 Cuota
-                </span>
-              </div>
-              <p className="text-[11px] text-slate-500 dark:text-slate-400">
-                Período actual: <strong className="text-slate-800 dark:text-slate-200">{cycleData.periodoLegible}</strong>
-              </p>
-            </div>
+      <div className="w-full max-w-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-3xl shadow-2xl overflow-hidden flex flex-col max-h-[90dvh]">
+        {/* Cabecera */}
+        <div className="px-4 sm:px-5 py-3.5 border-b border-slate-100 dark:border-slate-800 flex items-center justify-between">
+          <div>
+            <h2 id="credit-cycle-title" className="text-sm sm:text-base font-bold text-slate-900 dark:text-slate-100">
+              {wallet.nombre}
+            </h2>
+            <p className="text-[11px] text-slate-500 dark:text-slate-400">
+              Corte día {editCorte} · Pago {cycle.pagoCorto}
+            </p>
           </div>
-
           <button
             type="button"
             onClick={() => {
@@ -325,142 +322,257 @@ export default function CreditCardCycleModal({
           </button>
         </div>
 
-        {/* Notificación de ciclo actualizado */}
-        {cycleSavedSuccess && (
-          <div className="mx-4 sm:mx-5 mt-4 p-3 rounded-2xl bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-800 text-emerald-800 dark:text-emerald-300 text-xs font-semibold flex items-center gap-2 animate-fade-in shadow-sm">
-            <Check size={16} className="text-emerald-600 dark:text-emerald-400 flex-shrink-0" />
-            <span>Ciclo de facturación actualizado exitosamente.</span>
-          </div>
-        )}
-
         {/* Contenido scrolleable */}
         <div className="p-4 sm:p-5 overflow-y-auto space-y-4">
-          {/* Tarjeta destacada: Total a Pagar en este Corte */}
-          <div className="p-4 sm:p-5 rounded-3xl bg-slate-900 dark:bg-slate-950 text-white shadow-xl relative overflow-hidden">
-            <div className="flex items-start justify-between">
-              <div>
-                <p className="text-[11px] font-bold uppercase tracking-wider text-slate-400">
-                  Total a pagar en este corte
-                </p>
-                <p className="text-2xl sm:text-3xl font-black font-mono tracking-tight text-white mt-1">
-                  {formatCOP(totalPagarEnCorte)}
-                </p>
-                <p className="text-[11px] text-slate-400 mt-1">
-                  Compras registradas entre el {cycleData.startDay} {SHORT_MONTHS[cycleData.startMonth - 1]} y el {cycleData.endDay} {SHORT_MONTHS[cycleData.endMonth - 1]}
-                </p>
-              </div>
+          {/* Réplica visual + selector de color */}
+          <div className="space-y-2.5">
+            <CreditCardVisual
+              nombre={wallet.nombre}
+              colorKey={cardColor}
+              disponible={disponible}
+              pctUsado={pctUsado}
+              hasLimit={limite > 0}
+              formatMoney={formatCOP}
+              compact
+            />
 
-              <div className="w-10 h-10 rounded-2xl bg-slate-800/80 border border-slate-700/60 flex items-center justify-center text-indigo-400 flex-shrink-0">
-                <ShoppingBag size={20} />
+            <div className="flex items-center justify-between gap-2 px-1">
+              <span className="text-[11px] font-semibold text-slate-600 dark:text-slate-400">
+                Color de tarjeta
+              </span>
+              <div className="flex items-center gap-1.5" role="radiogroup" aria-label="Color de tarjeta">
+                {CARD_THEMES.map(t => {
+                  const selected = t.key === cardColor;
+                  return (
+                    <button
+                      key={t.key}
+                      type="button"
+                      disabled={savingColor}
+                      onClick={() => handleSelectColor(t.key)}
+                      aria-label={t.label}
+                      aria-checked={selected}
+                      role="radio"
+                      className={`w-5 h-5 rounded-full ${t.swatch} cursor-pointer transition-transform ${
+                        selected ? 'ring-2 ring-offset-2 ring-blue-600 dark:ring-offset-slate-900 scale-110' : 'opacity-80 hover:opacity-100'
+                      }`}
+                    />
+                  );
+                })}
               </div>
             </div>
+          </div>
 
-            {/* Fecha límite de pago */}
-            <div className="mt-4 pt-3.5 border-t border-slate-800 flex flex-wrap items-center justify-between gap-2">
-              <div className="flex items-center gap-2">
-                <Calendar size={15} className="text-slate-400" />
-                <span className="text-xs text-slate-300">
-                  Fecha límite: <strong className="text-white font-semibold">{cycleData.fechaPagoLegible}</strong>
-                </span>
+          {feedback && (
+            <div
+              className={`p-3 rounded-2xl text-xs font-semibold flex items-center gap-2 border ${
+                feedback.isError
+                  ? 'bg-rose-50 dark:bg-rose-950/40 border-rose-200 dark:border-rose-800 text-rose-800 dark:text-rose-200'
+                  : 'bg-emerald-50 dark:bg-emerald-950/40 border-emerald-200 dark:border-emerald-800 text-emerald-800 dark:text-emerald-300'
+              }`}
+            >
+              <CheckCircle2 size={15} className="flex-shrink-0" />
+              <span>{feedback.text}</span>
+            </div>
+          )}
+
+          {/* Bloque Estado de Cuenta + Acciones de Pago */}
+          <div className="p-4 rounded-2xl bg-slate-50 dark:bg-slate-950/50 border border-slate-200/80 dark:border-slate-800 space-y-3">
+            <div className="flex items-start justify-between gap-2">
+              <div>
+                <p className="text-[11px] font-semibold text-slate-500 dark:text-slate-400">
+                  Monto a pagar ({cycle.periodoLegible})
+                </p>
+                <p className="text-2xl font-bold tabular-nums text-slate-900 dark:text-slate-100 mt-0.5">
+                  {formatCOP(montoAPagar)}
+                </p>
+                {totalPagar === 0 && saldoUsado > 0 && (
+                  <p className="text-[10px] text-slate-500 dark:text-slate-400 mt-0.5">
+                    Basado en crédito usado total (sin compras en el corte actual)
+                  </p>
+                )}
               </div>
               <span className={`text-[11px] font-bold px-2.5 py-1 rounded-xl border ${badgeDiasColor}`}>
                 {badgeDiasText}
               </span>
             </div>
-          </div>
 
-          {/* Métricas de Cupo y Utilización */}
-          <div className="p-4 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-sm space-y-3">
-            <div className="flex items-center justify-between">
-              <span className="text-xs font-bold text-slate-900 dark:text-slate-100 flex items-center gap-1.5">
-                <Clock size={14} className="text-indigo-600 dark:text-indigo-400" />
-                <span>Estado del Cupo y Línea de Crédito</span>
+            <div className="flex items-center gap-1.5 text-xs text-slate-600 dark:text-slate-400">
+              <Calendar size={13} />
+              <span>
+                Fecha límite: <strong className="text-slate-900 dark:text-slate-200">{cycle.fechaPagoLegible}</strong>
               </span>
-              {limiteCredito > 0 && (
-                <span className="text-xs font-mono font-bold text-slate-600 dark:text-slate-400">
-                  {pctUtilizacion.toFixed(1)}% utilizado
-                </span>
-              )}
             </div>
 
-            {limiteCredito > 0 ? (
-              <>
-                <div className="grid grid-cols-2 gap-3 pt-1">
-                  <div className="p-3 rounded-xl bg-slate-50 dark:bg-slate-950/60 border border-slate-100 dark:border-slate-800">
-                    <p className="text-[10px] font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400">
-                      Cupo Disponible
-                    </p>
-                    <p className="text-sm font-mono font-bold text-emerald-600 dark:text-emerald-400 mt-0.5">
-                      {formatCOP(cupoDisponible)}
-                    </p>
-                  </div>
+            <div className="grid grid-cols-2 gap-2 pt-1">
+              <button
+                type="button"
+                disabled={montoAPagar <= 0 || paying}
+                onClick={() => {
+                  haptic();
+                  setShowPayForm(p => !p);
+                }}
+                className="py-2.5 px-3 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-xs font-bold shadow-sm transition cursor-pointer disabled:opacity-40 flex items-center justify-center gap-1.5"
+              >
+                <Check size={14} />
+                <span>Marcar como pagado</span>
+              </button>
 
-                  <div className="p-3 rounded-xl bg-slate-50 dark:bg-slate-950/60 border border-slate-100 dark:border-slate-800">
-                    <p className="text-[10px] font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400">
-                      Cupo Total Aprobado
-                    </p>
-                    <p className="text-sm font-mono font-bold text-slate-900 dark:text-slate-100 mt-0.5">
-                      {formatCOP(limiteCredito)}
-                    </p>
-                  </div>
-                </div>
+              <button
+                type="button"
+                onClick={() => {
+                  haptic();
+                  onClose();
+                  onOpenRegister?.({
+                    tipo: 'TRANSFERENCIA',
+                    cuentaDestino: wallet.nombre,
+                    subcategoria: 'Pago Tarjeta de Crédito',
+                    monto: montoAPagar > 0 ? montoAPagar : undefined,
+                  });
+                }}
+                className="py-2.5 px-3 rounded-xl bg-white dark:bg-slate-900 hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-800 dark:text-slate-100 border border-slate-200 dark:border-slate-700 text-xs font-bold transition cursor-pointer flex items-center justify-center gap-1.5"
+              >
+                <ArrowRightLeft size={14} />
+                <span>Registrar pago</span>
+              </button>
+            </div>
 
-                {/* Barra porcentual de utilización */}
-                <div>
-                  <div className="w-full h-2.5 rounded-full bg-slate-100 dark:bg-slate-800 overflow-hidden">
-                    <div
-                      className={`h-full transition-all duration-300 rounded-full ${
-                        pctUtilizacion > 80
-                          ? 'bg-rose-500'
-                          : pctUtilizacion > 50
-                          ? 'bg-amber-500'
-                          : 'bg-emerald-500'
-                      }`}
-                      style={{ width: `${pctUtilizacion}%` }}
-                    />
-                  </div>
-                  <div className="flex justify-between items-center text-[10px] text-slate-400 mt-1">
-                    <span>Consumido: {formatCOP(saldoConsumidoTotal)}</span>
-                    <span>Límite: {formatCOP(limiteCredito)}</span>
-                  </div>
+            {/* Selector rápido para confirmar pago total */}
+            {showPayForm && montoAPagar > 0 && (
+              <div className="pt-3 border-t border-slate-200 dark:border-slate-800 space-y-2.5">
+                <label className="block text-[11px] font-semibold text-slate-600 dark:text-slate-400">
+                  Pagar {formatCOP(montoAPagar)} desde:
+                </label>
+                <select
+                  value={payOrigin}
+                  onChange={e => setPayOrigin(e.target.value)}
+                  className="w-full px-3 py-2 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-xs font-semibold text-slate-900 dark:text-slate-100"
+                >
+                  {liquidOptions.map(c => (
+                    <option key={c.id} value={c.nombre}>
+                      {c.icono || '🏦'} {c.nombre}
+                    </option>
+                  ))}
+                </select>
+                <div className="flex justify-end gap-2">
+                  <button
+                    type="button"
+                    disabled={paying}
+                    onClick={() => setShowPayForm(false)}
+                    className="px-3 py-1.5 rounded-xl text-xs font-semibold text-slate-600 dark:text-slate-400 cursor-pointer"
+                  >
+                    Cancelar
+                  </button>
+                  <button
+                    type="button"
+                    disabled={paying}
+                    onClick={handleConfirmPay}
+                    className="px-4 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold cursor-pointer disabled:opacity-50"
+                  >
+                    {paying ? 'Registrando…' : 'Confirmar transferencia'}
+                  </button>
                 </div>
-              </>
-            ) : (
-              <div className="p-3 rounded-xl bg-amber-50 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-800/60 text-amber-800 dark:text-amber-300 text-xs flex items-center justify-between">
-                <span>Esta tarjeta no tiene límite de crédito configurado.</span>
-                <span className="font-semibold text-slate-700 dark:text-slate-300">
-                  Consumo: {formatCOP(saldoConsumidoTotal)}
-                </span>
+              </div>
+            )}
+          </div>
+
+          {/* Bloque de conciliación */}
+          <div className="p-4 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 space-y-3">
+            <div className="flex items-center justify-between gap-2">
+              <div>
+                <h3 className="text-xs font-bold text-slate-900 dark:text-slate-100">Conciliación de cupo</h3>
+                <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                  {formatUltimoAjuste(wallet.ultimo_ajuste_at)}
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={handleOpenAdjust}
+                className="px-2.5 py-1.5 rounded-xl bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-xs font-bold text-slate-800 dark:text-slate-200 cursor-pointer"
+              >
+                {showAdjustForm ? 'Ocultar' : 'Actualizar crédito usado'}
+              </button>
+            </div>
+
+            <div className="grid grid-cols-2 gap-2.5">
+              <div className="p-3 rounded-xl bg-slate-50 dark:bg-slate-950/60 border border-slate-100 dark:border-slate-800">
+                <p className="text-[10px] font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400">
+                  Crédito usado
+                </p>
+                <p className="text-sm font-bold tabular-nums text-rose-600 dark:text-rose-400 mt-0.5">
+                  {formatCOP(saldoUsado)}
+                </p>
+              </div>
+              <div className="p-3 rounded-xl bg-slate-50 dark:bg-slate-950/60 border border-slate-100 dark:border-slate-800">
+                <p className="text-[10px] font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400">
+                  Disponible
+                </p>
+                <p className="text-sm font-bold tabular-nums text-emerald-600 dark:text-emerald-400 mt-0.5">
+                  {limite > 0 ? formatCOP(disponible) : 'Sin límite'}
+                </p>
+              </div>
+            </div>
+
+            {showAdjustForm && (
+              <div className="pt-2.5 border-t border-slate-100 dark:border-slate-800 space-y-2.5">
+                <label className="block text-[11px] font-semibold text-slate-600 dark:text-slate-400">
+                  Crédito usado real según app bancaria (COP):
+                </label>
+                <input
+                  type="text"
+                  inputMode="numeric"
+                  value={usedInput}
+                  onChange={e => setUsedInput(formatDisplay(e.target.value))}
+                  className="w-full px-3 py-2 rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-700 text-sm font-bold tabular-nums text-slate-900 dark:text-slate-100"
+                  placeholder="0"
+                />
+                <div className="flex justify-end gap-2">
+                  <button
+                    type="button"
+                    disabled={adjusting}
+                    onClick={() => setShowAdjustForm(false)}
+                    className="px-3 py-1.5 rounded-xl text-xs font-semibold text-slate-600 dark:text-slate-400 cursor-pointer"
+                  >
+                    Cancelar
+                  </button>
+                  <button
+                    type="button"
+                    disabled={adjusting}
+                    onClick={handleConfirmAdjust}
+                    className="px-4 py-1.5 rounded-xl bg-slate-900 dark:bg-blue-600 text-white text-xs font-bold cursor-pointer disabled:opacity-50"
+                  >
+                    {adjusting ? 'Conciliando…' : 'Aplicar ajuste'}
+                  </button>
+                </div>
               </div>
             )}
           </div>
 
           {/* Desglose de Consumos del Período */}
-          <div className="p-4 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-sm space-y-3">
+          <div className="p-4 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 space-y-3">
             <div className="flex items-center justify-between">
               <div className="flex items-center gap-1.5">
                 <ShoppingBag size={14} className="text-slate-500 dark:text-slate-400" />
                 <h3 className="text-xs font-bold text-slate-900 dark:text-slate-100">
-                  Consumos Registrados en este Período
+                  Consumos del corte
                 </h3>
               </div>
-              <span className="text-[11px] font-bold px-2 py-0.5 rounded-md bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300">
-                {consumosDelCorte.length} {consumosDelCorte.length === 1 ? 'movimiento' : 'movimientos'}
+              <span className="text-[11px] font-bold px-2 py-0.5 rounded-md bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 tabular-nums">
+                {consumos.length} mov. · {formatCOP(totalPagar)}
               </span>
             </div>
 
-            {consumosDelCorte.length === 0 ? (
-              <div className="py-6 text-center text-xs text-slate-400 dark:text-slate-500 border border-dashed border-slate-200 dark:border-slate-800 rounded-xl">
-                No hay compras a 1 cuota registradas en este rango de facturación.
-              </div>
+            {consumos.length === 0 ? (
+              <p className="py-4 text-center text-xs text-slate-400 dark:text-slate-500">
+                No hay compras registradas en este rango de facturación.
+              </p>
             ) : (
-              <div className="divide-y divide-slate-100 dark:divide-slate-800/60 max-h-56 overflow-y-auto pr-1">
-                {consumosDelCorte.map(tx => {
+              <div className="divide-y divide-slate-100 dark:divide-slate-800/60 max-h-48 overflow-y-auto pr-1">
+                {consumos.map(tx => {
                   const txDate = new Date(tx.fecha);
                   const dia = txDate.getDate();
                   const mes = SHORT_MONTHS[txDate.getMonth()];
                   return (
-                    <div key={tx.id} className="py-2.5 flex items-center justify-between gap-3">
+                    <div key={tx.id} className="py-2 flex items-center justify-between gap-3">
                       <div className="flex items-center gap-2.5 min-w-0">
                         <div className="w-8 h-8 rounded-xl bg-slate-100 dark:bg-slate-800 flex flex-col items-center justify-center text-[10px] font-bold text-slate-600 dark:text-slate-300 flex-shrink-0">
                           <span>{dia}</span>
@@ -475,8 +587,7 @@ export default function CreditCardCycleModal({
                           </p>
                         </div>
                       </div>
-
-                      <span className="text-xs font-mono font-bold text-rose-600 dark:text-rose-400 flex-shrink-0">
+                      <span className="text-xs font-bold tabular-nums text-rose-600 dark:text-rose-400 flex-shrink-0">
                         -{formatCOP(tx.monto)}
                       </span>
                     </div>
@@ -491,7 +602,7 @@ export default function CreditCardCycleModal({
             <div className="flex items-center justify-between">
               <span className="text-xs font-bold text-slate-900 dark:text-slate-100 flex items-center gap-1.5">
                 <SlidersHorizontal size={14} className="text-slate-500" />
-                <span>Edición Rápida de Ciclo de Facturación</span>
+                <span>Días de corte y pago</span>
               </span>
               <button
                 type="button"
@@ -499,14 +610,14 @@ export default function CreditCardCycleModal({
                   haptic(20);
                   setIsEditingCycle(prev => !prev);
                 }}
-                className="text-xs font-bold text-indigo-600 dark:text-indigo-400 hover:underline cursor-pointer"
+                className="text-xs font-bold text-blue-600 dark:text-blue-400 hover:underline cursor-pointer"
               >
-                {isEditingCycle ? 'Ocultar' : 'Modificar Días'}
+                {isEditingCycle ? 'Ocultar' : 'Modificar'}
               </button>
             </div>
 
             {isEditingCycle && (
-              <div className="pt-2 border-t border-slate-200/80 dark:border-slate-800 space-y-3 animate-slide-up">
+              <div className="pt-2 border-t border-slate-200/80 dark:border-slate-800 space-y-3">
                 <div className="grid grid-cols-2 gap-3">
                   <div>
                     <label htmlFor="quick-dia-corte" className="text-[10px] font-bold uppercase tracking-wider text-slate-600 dark:text-slate-400 block mb-1">
@@ -516,12 +627,10 @@ export default function CreditCardCycleModal({
                       id="quick-dia-corte"
                       value={editCorte}
                       onChange={e => setEditCorte(Number(e.target.value))}
-                      className="w-full px-3 py-2 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-xs font-bold font-mono text-slate-900 dark:text-slate-100 outline-none cursor-pointer"
+                      className="w-full px-3 py-2 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-xs font-bold text-slate-900 dark:text-slate-100"
                     >
                       {Array.from({ length: 31 }, (_, i) => i + 1).map(d => (
-                        <option key={d} value={d}>
-                          Día {d}
-                        </option>
+                        <option key={d} value={d}>Día {d}</option>
                       ))}
                     </select>
                   </div>
@@ -534,18 +643,16 @@ export default function CreditCardCycleModal({
                       id="quick-dia-pago"
                       value={editPago}
                       onChange={e => setEditPago(Number(e.target.value))}
-                      className="w-full px-3 py-2 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-xs font-bold font-mono text-slate-900 dark:text-slate-100 outline-none cursor-pointer"
+                      className="w-full px-3 py-2 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-xs font-bold text-slate-900 dark:text-slate-100"
                     >
                       {Array.from({ length: 31 }, (_, i) => i + 1).map(d => (
-                        <option key={d} value={d}>
-                          Día {d}
-                        </option>
+                        <option key={d} value={d}>Día {d}</option>
                       ))}
                     </select>
                   </div>
                 </div>
 
-                <div className="flex justify-end gap-2 pt-1">
+                <div className="flex justify-end gap-2">
                   <button
                     type="button"
                     onClick={() => {
@@ -554,7 +661,7 @@ export default function CreditCardCycleModal({
                       setIsEditingCycle(false);
                     }}
                     disabled={savingCycle}
-                    className="px-3 py-2 rounded-xl text-xs font-bold text-slate-600 dark:text-slate-400 hover:bg-slate-200 dark:hover:bg-slate-800 transition cursor-pointer"
+                    className="px-3 py-1.5 rounded-xl text-xs font-semibold text-slate-600 dark:text-slate-400 cursor-pointer"
                   >
                     Cancelar
                   </button>
@@ -562,19 +669,10 @@ export default function CreditCardCycleModal({
                     type="button"
                     onClick={handleSaveQuickCycle}
                     disabled={savingCycle || (editCorte === diaCorteActual && editPago === diaPagoActual)}
-                    className="px-4 py-2 rounded-xl text-xs font-bold text-white bg-slate-900 hover:bg-slate-800 dark:bg-indigo-600 dark:hover:bg-indigo-500 transition flex items-center gap-1.5 shadow-sm cursor-pointer disabled:opacity-40"
+                    className="px-4 py-1.5 rounded-xl text-xs font-bold text-white bg-slate-900 dark:bg-blue-600 flex items-center gap-1.5 cursor-pointer disabled:opacity-40"
                   >
-                    {savingCycle ? (
-                      <>
-                        <RefreshCw size={13} className="animate-spin" />
-                        <span>Guardando…</span>
-                      </>
-                    ) : (
-                      <>
-                        <Check size={13} />
-                        <span>Actualizar Ciclo</span>
-                      </>
-                    )}
+                    {savingCycle ? <RefreshCw size={13} className="animate-spin" /> : <Check size={13} />}
+                    <span>{savingCycle ? 'Guardando…' : 'Guardar'}</span>
                   </button>
                 </div>
               </div>

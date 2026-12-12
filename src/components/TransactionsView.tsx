@@ -18,6 +18,8 @@ import type {
   Transaccion,
   TipoTransaccion,
   CatalogoItem,
+  GastoRecurrente,
+  GastoRecurrenteOmitido,
 } from "../types/finance";
 import {
   formatDateSpanish,
@@ -29,6 +31,11 @@ import { usePrivacy } from "../context/PrivacyContext";
 import { exportTransactionsToCSV } from "../utils/exportCsv";
 import { toBogotaDateStr } from "../utils/periodFilter";
 import EditTransactionModal from "./EditTransactionModal";
+import SegmentedControl from "./ui/SegmentedControl";
+import TransactionsCalendar from "./TransactionsCalendar";
+
+const VIEW_MODE_KEY = "finanzas_tx_view_mode";
+type TxViewMode = "calendario" | "lista";
 
 interface TransactionsViewProps {
   onOpenRegister?: () => void;
@@ -40,6 +47,8 @@ interface TransactionsViewProps {
     updated: Partial<Transaccion>,
   ) => Promise<boolean | void>;
   catalogo?: CatalogoItem[];
+  gastosRecurrentes?: GastoRecurrente[];
+  gastosRecurrentesOmitidos?: GastoRecurrenteOmitido[];
 }
 
 type FiltroTipo = "TODOS" | TipoTransaccion;
@@ -51,8 +60,28 @@ export default function TransactionsView({
   onDeleteTransaction,
   onUpdateTransaction,
   catalogo,
+  gastosRecurrentes = [],
+  gastosRecurrentesOmitidos = [],
 }: TransactionsViewProps) {
   const { maskCOP } = usePrivacy();
+  const [viewMode, setViewMode] = useState<TxViewMode>(() => {
+    try {
+      const stored = localStorage.getItem(VIEW_MODE_KEY);
+      if (stored === "calendario" || stored === "lista") return stored;
+      return "calendario";
+    } catch {
+      return "calendario";
+    }
+  });
+  const handleViewModeChange = (next: TxViewMode) => {
+    haptic();
+    setViewMode(next);
+    try {
+      localStorage.setItem(VIEW_MODE_KEY, next);
+    } catch {
+      /* noop */
+    }
+  };
   const [editingTx, setEditingTx] = useState<Transaccion | null>(null);
   const handleRegister = () => {
     haptic();
@@ -337,7 +366,29 @@ export default function TransactionsView({
         </div>
       )}
 
-      {/* Header y Filtro de Ciclo */}
+      {/* Toggle Calendario | Lista */}
+      <SegmentedControl<TxViewMode>
+        value={viewMode}
+        onChange={handleViewModeChange}
+        ariaLabel="Modo de vista de movimientos"
+        options={[
+          { value: "calendario", label: "Calendario" },
+          { value: "lista", label: "Lista" },
+        ]}
+      />
+
+      {viewMode === "calendario" ? (
+        <TransactionsCalendar
+          transacciones={transacciones}
+          gastosRecurrentes={gastosRecurrentes}
+          gastosRecurrentesOmitidos={gastosRecurrentesOmitidos}
+          onEdit={(tx) => setEditingTx(tx)}
+          onDelete={(tx) => void handleDelete(tx.id)}
+          onFeedback={showFeedback}
+        />
+      ) : (
+        <>
+          {/* Header y Filtro de Ciclo */}
       <div className="rounded-2xl bg-white dark:bg-slate-900/80 border border-slate-200 dark:border-slate-800 p-4 shadow-sm flex flex-col gap-3">
         <div className="flex items-center justify-between">
           <div className="flex items-center gap-2">
@@ -798,6 +849,8 @@ export default function TransactionsView({
             );
           })}
         </div>
+      )}
+        </>
       )}
 
       {/* Modal de edición */}

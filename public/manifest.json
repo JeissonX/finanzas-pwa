@@ -13,5 +13,33 @@
       "type": "image/png",
       "purpose": "any maskable"
     }
+  ],
+  "shortcuts": [
+    {
+      "name": "Registrar Gasto",
+      "short_name": "Registrar",
+      "description": "Abrir registro rápido de movimiento",
+      "url": "/?action=register",
+      "icons": [
+        {
+          "src": "https://cdn-icons-png.flaticon.com/512/5501/5501375.png",
+          "sizes": "512x512",
+          "type": "image/png"
+        }
+      ]
+    },
+    {
+      "name": "Mis Carteras",
+      "short_name": "Carteras",
+      "description": "Ver saldos, tarjetas, metas y préstamos",
+      "url": "/?tab=carteras",
+      "icons": [
+        {
+          "src": "https://cdn-icons-png.flaticon.com/512/5501/5501375.png",
+          "sizes": "512x512",
+          "type": "image/png"
+        }
+      ]
+    }
   ]
 }

@@ -30,7 +30,9 @@ import type {
   CarteraInfo,
   PresupuestoItem,
   GastoRecurrente,
+  GastoRecurrenteOmitido,
 } from './types/finance';
+import type { RegisterPreset } from './components/QuickRegister';
 
 function syncCarterasWithSaldos(
   list: CarteraInfo[],
@@ -126,6 +128,10 @@ function MainDashboard() {
   const [gastosRecurrentes, setGastosRecurrentes] = useState<GastoRecurrente[]>(() => {
     const d = readCachedAppData();
     return Array.isArray(d?.gastosRecurrentes) ? d.gastosRecurrentes : [];
+  });
+  const [gastosRecurrentesOmitidos, setGastosRecurrentesOmitidos] = useState<GastoRecurrenteOmitido[]>(() => {
+    const d = readCachedAppData();
+    return Array.isArray(d?.gastosRecurrentesOmitidos) ? d.gastosRecurrentesOmitidos : [];
   });
 
   // ── Theme ──────────────────────────────────────────────────
@@ -342,6 +348,27 @@ function MainDashboard() {
       return false;
     }
   });
+  const [registerPreset, setRegisterPreset] = useState<RegisterPreset | null>(null);
+  const [openModalCount, setOpenModalCount] = useState(0);
+
+  useEffect(() => {
+    const onModalToggle = (e: Event) => {
+      const delta = Number((e as CustomEvent<number>).detail) || 0;
+      setOpenModalCount(prev => Math.max(0, prev + delta));
+    };
+    window.addEventListener('finanzas_modal_toggle', onModalToggle);
+    return () => window.removeEventListener('finanzas_modal_toggle', onModalToggle);
+  }, []);
+
+  const openRegister = useCallback((preset?: RegisterPreset | null) => {
+    setRegisterPreset(preset ?? null);
+    setIsRegisterOpen(true);
+  }, []);
+
+  const closeRegister = useCallback(() => {
+    setIsRegisterOpen(false);
+    setRegisterPreset(null);
+  }, []);
 
   // ── Toast con Cleanup Seguro de Timer ──────────────────────
   const [toast, setToast] = useState<ToastState | null>(null);
@@ -398,6 +425,9 @@ function MainDashboard() {
         }
         if (data?.gastosRecurrentes) {
           setGastosRecurrentes(data.gastosRecurrentes);
+        }
+        if (data?.gastosRecurrentesOmitidos) {
+          setGastosRecurrentesOmitidos(data.gastosRecurrentesOmitidos);
         }
       }
     } catch (err) {
@@ -674,6 +704,9 @@ function MainDashboard() {
       .on('postgres_changes', { event: '*', schema: 'public', table: 'catalogo_categorias' }, () => {
         triggerDebouncedRefresh();
       })
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'gastos_recurrentes_omitidos' }, () => {
+        triggerDebouncedRefresh();
+      })
       .subscribe();
 
     const handleTxUpdated = (e: Event) => {
@@ -692,6 +725,7 @@ function MainDashboard() {
         saldos?: Record<string, number>;
         presupuestos?: PresupuestoItem[];
         gastosRecurrentes?: GastoRecurrente[];
+        gastosRecurrentesOmitidos?: GastoRecurrenteOmitido[];
       }>;
       if (custom.detail?.catalogo) {
         setCatalogo(custom.detail.catalogo);
@@ -701,6 +735,9 @@ function MainDashboard() {
       }
       if (custom.detail?.gastosRecurrentes) {
         setGastosRecurrentes(custom.detail.gastosRecurrentes);
+      }
+      if (custom.detail?.gastosRecurrentesOmitidos) {
+        setGastosRecurrentesOmitidos(custom.detail.gastosRecurrentesOmitidos);
       }
       if (custom.detail?.carteras) {
         setCarteras(syncCarterasWithSaldos(custom.detail.carteras, custom.detail.saldos));
@@ -752,11 +789,12 @@ function MainDashboard() {
       {/* Modal de Registro Rápido */}
       <QuickRegisterModal
         open={isRegisterOpen}
-        onClose={() => setIsRegisterOpen(false)}
+        onClose={closeRegister}
         onSave={handleSave}
         saving={saving}
         catalogo={catalogo}
         carteras={carteras}
+        preset={registerPreset}
       />
 
       {/* App shell con scroll vertical natural en PC y móvil */}
@@ -780,9 +818,11 @@ function MainDashboard() {
               carteras={carteras}
               presupuestos={presupuestos}
               gastosRecurrentes={gastosRecurrentes}
+              gastosRecurrentesOmitidos={gastosRecurrentesOmitidos}
               catalogo={catalogo}
               cicloActivo={getPayrollCycleId()}
               onNavigate={navigateTo}
+              onOpenRegister={openRegister}
             />
           )}
           {tab === 'mas' && (
@@ -798,13 +838,19 @@ function MainDashboard() {
               transacciones={transacciones}
               onDeleteTransaction={handleDeleteTransaction}
               onUpdateTransaction={handleUpdateTransaction}
-              onOpenRegister={() => setIsRegisterOpen(true)}
-              onNavigateToRegister={() => setIsRegisterOpen(true)}
+              onOpenRegister={() => openRegister()}
+              onNavigateToRegister={() => openRegister()}
               catalogo={catalogo}
+              gastosRecurrentes={gastosRecurrentes}
+              gastosRecurrentesOmitidos={gastosRecurrentesOmitidos}
             />
           )}
           {tab === 'carteras' && (
-            <WalletsView focusSection={carterasFocus} onFocusHandled={() => setCarterasFocus(null)} />
+            <WalletsView
+              focusSection={carterasFocus}
+              onFocusHandled={() => setCarterasFocus(null)}
+              onOpenRegister={openRegister}
+            />
           )}
           {tab === 'presupuestos' && <BudgetAccordion transacciones={transacciones} />}
           {tab === 'analiticas' && (
@@ -823,10 +869,10 @@ function MainDashboard() {
         </main>
 
         {/* FAB global: registrar movimiento */}
-        {!isRegisterOpen && (
+        {!isRegisterOpen && openModalCount === 0 && (
           <button
             type="button"
-            onClick={() => { haptic(); setIsRegisterOpen(true); }}
+            onClick={() => { haptic(); openRegister(); }}
             className="fixed right-4 z-40 rounded-full w-14 h-14 bg-blue-600 hover:bg-blue-700 text-white shadow-lg flex items-center justify-center cursor-pointer transition-colors bottom-[calc(4.75rem+env(safe-area-inset-bottom))]"
             aria-label="Registrar movimiento"
           >

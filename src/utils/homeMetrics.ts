@@ -1,12 +1,14 @@
 import type {
   CarteraInfo,
   GastoRecurrente,
+  GastoRecurrenteOmitido,
   PresupuestoItem,
   CatalogoItem,
   Transaccion,
 } from '../types/finance';
 import { getDaysInBogotaMonth, getPayrollCycleId } from './format';
 import { computeCycleForDateStr, getPeriodRange, toBogotaDateStr } from './periodFilter';
+import { computeCardStatement, isCreditWallet } from './creditCardCycle';
 
 // ── Tipos de salida ──────────────────────────────────────────
 
@@ -68,6 +70,7 @@ export interface HomeMetricsInput {
   carteras: CarteraInfo[];
   presupuestos: PresupuestoItem[];
   gastosRecurrentes: GastoRecurrente[];
+  gastosRecurrentesOmitidos?: GastoRecurrenteOmitido[];
   catalogo?: CatalogoItem[];
   cicloActivo?: string;
   now?: Date;
@@ -95,7 +98,6 @@ function diffDays(from: string, to: string): number {
   return Math.round((parseStr(to) - parseStr(from)) / DAY_MS);
 }
 
-const SHORT_MONTHS = ['Ene', 'Feb', 'Mar', 'Abr', 'May', 'Jun', 'Jul', 'Ago', 'Sep', 'Oct', 'Nov', 'Dic'];
 const WEEKDAY_LETTERS = ['D', 'L', 'M', 'M', 'J', 'V', 'S'];
 
 function normalize(s: string | undefined | null): string {
@@ -116,62 +118,11 @@ function txMonto(t: Transaccion): number {
 
 const MACROS_INGRESO = new Set(['ingresos laborales', 'otros ingresos']);
 
-// ── Lógica de tarjeta de crédito (misma que CreditCardCycleModal) ──
-
-export interface CardCycle {
-  startDateStr: string;
-  endDateStr: string;
-  periodoLegible: string;
-  diffDays: number;
+export function buildOmitidosSet(omitidos?: GastoRecurrenteOmitido[]): Set<string> {
+  return new Set((omitidos || []).map(o => `${o.recurrente_id}|${o.ciclo}`));
 }
 
-export function computeCardCycle(diaCorte: number, diaPago: number, todayStr: string): CardCycle {
-  const [year, month, day] = todayStr.split('-').map(Number);
-
-  let startYear: number;
-  let startMonth: number;
-  let endYear: number;
-  let endMonth: number;
-  let payYear: number;
-  let payMonth: number;
-
-  if (day <= diaCorte) {
-    startYear = month === 1 ? year - 1 : year;
-    startMonth = month === 1 ? 12 : month - 1;
-    endYear = year;
-    endMonth = month;
-    payYear = year;
-    payMonth = month;
-  } else {
-    startYear = year;
-    startMonth = month;
-    endYear = month === 12 ? year + 1 : year;
-    endMonth = month === 12 ? 1 : month + 1;
-    payYear = endYear;
-    payMonth = endMonth;
-  }
-
-  const startDay = Math.min(diaCorte + 1, getDaysInBogotaMonth(startYear, startMonth));
-  const endDay = Math.min(diaCorte, getDaysInBogotaMonth(endYear, endMonth));
-  const payDay = Math.min(diaPago, getDaysInBogotaMonth(payYear, payMonth));
-
-  const pad = (n: number) => String(n).padStart(2, '0');
-  const startDateStr = `${startYear}-${pad(startMonth)}-${pad(startDay)}`;
-  const endDateStr = `${endYear}-${pad(endMonth)}-${pad(endDay)}`;
-  const payStr = `${payYear}-${pad(payMonth)}-${pad(payDay)}`;
-
-  return {
-    startDateStr,
-    endDateStr,
-    periodoLegible: `${startDay} ${SHORT_MONTHS[startMonth - 1]} – ${endDay} ${SHORT_MONTHS[endMonth - 1]}`,
-    diffDays: diffDays(todayStr, payStr),
-  };
-}
-
-function isCreditWallet(c: CarteraInfo): boolean {
-  const t = normalize(c.tipo);
-  return t === 'credito' || t.includes('credito');
-}
+// ── Tarjeta de crédito (usa la fuente única creditCardCycle.ts) ──
 
 function pickTarjeta(carteras: CarteraInfo[], txs: Transaccion[], todayStr: string): TarjetaProxima | null {
   const candidatas: TarjetaProxima[] = [];
@@ -180,23 +131,12 @@ function pickTarjeta(carteras: CarteraInfo[], txs: Transaccion[], todayStr: stri
     if (w.activa === false || !isCreditWallet(w)) continue;
     if (w.dia_corte == null || w.dia_pago == null) continue;
 
-    const cycle = computeCardCycle(w.dia_corte, w.dia_pago, todayStr);
-    let monto = 0;
-    for (const t of txs) {
-      if (t.tipo !== 'GASTO') continue;
-      const match =
-        (t.cuenta && (t.cuenta === w.nombre || t.cuenta === w.id)) ||
-        (t.cuentaOrigen && (t.cuentaOrigen === w.nombre || t.cuentaOrigen === w.id));
-      if (!match) continue;
-      const d = toBogotaDateStr(t.fecha);
-      if (d >= cycle.startDateStr && d <= cycle.endDateStr) monto += txMonto(t);
-    }
-
+    const st = computeCardStatement(w, txs, { todayStr });
     candidatas.push({
       wallet: w,
-      diasRestantes: cycle.diffDays,
-      monto,
-      periodoLegible: cycle.periodoLegible,
+      diasRestantes: st.cycle.diffDays,
+      monto: st.montoAPagar,
+      periodoLegible: st.cycle.periodoLegible,
     });
   }
 
@@ -221,6 +161,7 @@ function etiquetaDias(n: number): string {
 
 function computeProximosPagos(
   recurrentes: GastoRecurrente[],
+  omitidos: Set<string>,
   todayStr: string,
 ): PagoProximo[] {
   const limite = addDays(todayStr, 30);
@@ -239,7 +180,9 @@ function computeProximosPagos(
       const fecha = `${y}-${String(m).padStart(2, '0')}-${String(eff).padStart(2, '0')}`;
       if (fecha < todayStr) continue;
       if (fecha > limite) break;
-      if (r.ultimoCicloEjecutado && computeCycleForDateStr(fecha) === r.ultimoCicloEjecutado) continue;
+      const ciclo = computeCycleForDateStr(fecha);
+      if (r.ultimoCicloEjecutado && ciclo === r.ultimoCicloEjecutado) continue;
+      if (omitidos.has(`${r.id}|${ciclo}`)) continue;
 
       const diasFaltan = diffDays(todayStr, fecha);
       out.push({
@@ -271,6 +214,7 @@ export function computeHomeMetrics(input: HomeMetricsInput): HomeMetrics {
   const now = input.now ?? new Date();
   const todayStr = toBogotaDateStr(now);
   const cicloId = input.cicloActivo ?? getPayrollCycleId(now);
+  const omitidos = buildOmitidosSet(input.gastosRecurrentesOmitidos);
 
   const range = getPeriodRange({ preset: 'CICLO_ACTUAL', desde: '', hasta: '' });
   const { desde, hasta } = range;
@@ -284,10 +228,10 @@ export function computeHomeMetrics(input: HomeMetricsInput): HomeMetrics {
 
   const gastadoCiclo = gastosCiclo.reduce((s, t) => s + txMonto(t), 0);
 
-  // Fijos por venir
+  // Fijos por venir (excluye ejecutados y omitidos en este ciclo)
   const activos = input.gastosRecurrentes.filter(r => r.activo);
   const fijosPorVenir = activos
-    .filter(r => r.ultimoCicloEjecutado !== cicloId)
+    .filter(r => r.ultimoCicloEjecutado !== cicloId && !omitidos.has(`${r.id}|${cicloId}`))
     .reduce((s, r) => s + Math.trunc(Number(r.monto) || 0), 0);
 
   // KPIs
@@ -309,7 +253,7 @@ export function computeHomeMetrics(input: HomeMetricsInput): HomeMetrics {
 
   // Tarjeta y próximos pagos
   const tarjeta = pickTarjeta(input.carteras, input.transacciones, todayStr);
-  const todosProximos = computeProximosPagos(input.gastosRecurrentes, todayStr);
+  const todosProximos = computeProximosPagos(input.gastosRecurrentes, omitidos, todayStr);
   const totalProximos30 = todosProximos.reduce((s, p) => s + p.monto, 0);
 
   // Presupuestos por macro (solo gasto)

@@ -35,6 +35,11 @@ export interface Cartera {
   dia_corte?: number | null;
   dia_pago?: number | null;
   limite_credito?: number | null;
+  color_card?: string | null;
+  meta_monto?: number | null;
+  meta_fecha_inicio?: string | null;
+  meta_fecha_objetivo?: string | null;
+  ultimo_ajuste_at?: string | null;
 }
 
 export interface Subcategoria {
@@ -80,6 +85,17 @@ export interface CarteraInfo {
   dia_corte?: number | null;
   dia_pago?: number | null;
   limite_credito?: number | null;
+  color_card?: string | null;
+  meta_monto?: number | null;
+  meta_fecha_inicio?: string | null;
+  meta_fecha_objetivo?: string | null;
+  ultimo_ajuste_at?: string | null;
+}
+
+export interface GastoRecurrenteOmitido {
+  recurrente_id: string;
+  ciclo: string;
+  created_at?: string;
 }
 
 export interface GastoRecurrente {
@@ -157,6 +173,7 @@ export interface AppDataResponse {
   presupuestos?: PresupuestoItem[];
   carteras?: CarteraInfo[];
   gastosRecurrentes?: GastoRecurrente[];
+  gastosRecurrentesOmitidos?: GastoRecurrenteOmitido[];
   catalogo?: CatalogoItem[];
   prestamos?: Prestamo[];
   tanqueadas?: Tanqueada[];

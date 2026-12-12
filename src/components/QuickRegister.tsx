@@ -22,6 +22,14 @@ import {
   computeCycleForDateStr,
 } from "../utils/periodFilter";
 
+export interface RegisterPreset {
+  tipo?: TipoTransaccion;
+  cuenta?: string;
+  cuentaDestino?: string;
+  subcategoria?: string;
+  monto?: number;
+}
+
 interface QuickRegisterProps {
   onSave: (payload: {
     id?: string;
@@ -54,6 +62,7 @@ interface QuickRegisterProps {
   onClose?: () => void;
   catalogo?: CatalogoItem[];
   carteras?: CarteraInfo[];
+  preset?: RegisterPreset | null;
 }
 
 const TABS: { key: TipoTransaccion; label: string }[] = [
@@ -451,13 +460,24 @@ export default function QuickRegister({
   onSuccess,
   catalogo,
   carteras,
+  preset,
 }: QuickRegisterProps) {
-  const [tipo, setTipo] = useState<TipoTransaccion>("GASTO");
-  const [display, setDisplay] = useState("0");
-  const [categoria, setCategoria] = useState("Alimentación");
-  const [subcategoria, setSubcategoria] = useState("Mercado del Hogar");
-  const [cuenta, setCuenta] = useState("TC Lulo Bank");
-  const [cuentaDestino, setCuentaDestino] = useState("Lulo Principal (Cuenta)");
+  const [tipo, setTipo] = useState<TipoTransaccion>(() => preset?.tipo || "GASTO");
+  const [display, setDisplay] = useState(() =>
+    preset?.monto && preset.monto > 0 ? formatDisplay(String(Math.trunc(preset.monto))) : "0",
+  );
+  const [categoria, setCategoria] = useState(() =>
+    preset?.tipo === "TRANSFERENCIA" ? "Movimientos Propios" : "Alimentación",
+  );
+  const [subcategoria, setSubcategoria] = useState(() =>
+    preset?.subcategoria || (preset?.tipo === "TRANSFERENCIA" ? "Entre Cuentas Propias" : "Mercado del Hogar"),
+  );
+  const [cuenta, setCuenta] = useState(() =>
+    preset?.cuenta || (preset?.tipo === "TRANSFERENCIA" ? "Lulo Principal (Cuenta)" : "TC Lulo Bank"),
+  );
+  const [cuentaDestino, setCuentaDestino] = useState(() =>
+    preset?.cuentaDestino || "Lulo Principal (Cuenta)",
+  );
   const [cuentaDestinoDeuda, setCuentaDestinoDeuda] = useState<string>(
     "Crédito Mazda 2 (Lulo)",
   );
@@ -928,8 +948,11 @@ export default function QuickRegister({
       }
     }
     if (tipo === "TRANSFERENCIA") {
-      setCuenta("Lulo Principal (Cuenta)");
-      setCuentaDestino("Lulo Bolsillo - Ahorro");
+      setCuenta(preset?.cuenta || "Lulo Principal (Cuenta)");
+      setCuentaDestino(preset?.cuentaDestino || "Lulo Bolsillo - Ahorro");
+      if (preset?.subcategoria) {
+        setSubcategoria(preset.subcategoria);
+      }
     }
   }, [tipo]); // eslint-disable-line react-hooks/exhaustive-deps
 

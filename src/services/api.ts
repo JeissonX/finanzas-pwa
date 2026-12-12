@@ -6,6 +6,7 @@ import type {
   Cartera,
   CarteraInfo,
   GastoRecurrente,
+  GastoRecurrenteOmitido,
   CatalogoItem,
   Prestamo,
   Tanqueada,
@@ -100,6 +101,7 @@ export const DEFAULT_APPDATA: AppData = {
   presupuestos: [],
   carteras: [],
   gastosRecurrentes: [],
+  gastosRecurrentesOmitidos: [],
   catalogo: [],
   prestamos: [],
   tanqueadas: [],
@@ -1265,9 +1267,24 @@ export async function processRecurringExpenses(): Promise<number> {
     const { year, month, day: diaActual } = getBogotaDateParts();
     const daysInMonth = getDaysInBogotaMonth(year, month);
 
+    // Gastos omitidos para este ciclo (tabla aditiva; si falla, no se omite nada)
+    const omitidosCiclo = new Set<string>();
+    try {
+      const { data: omitidosRows } = await supabase
+        .from("gastos_recurrentes_omitidos")
+        .select("recurrente_id")
+        .eq("ciclo", cycleId);
+      for (const o of omitidosRows || []) {
+        omitidosCiclo.add(String((o as any).recurrente_id));
+      }
+    } catch {
+      /* ignore */
+    }
+
     let executedCount = 0;
 
     for (const r of recurrentes) {
+      if (omitidosCiclo.has(String(r.id))) continue;
       const diaPago = Number(r.dia_pago) || 1;
       const diaPagoEfectivo = Math.min(diaPago, daysInMonth);
       const ultimoCiclo = r.ultimo_ciclo_ejecutado;
@@ -1511,6 +1528,18 @@ export async function updateCartera(
           ? Math.trunc(Number(patch.limite_credito))
           : null;
     if (patch.activa !== undefined) updateData.activa = patch.activa;
+    if (patch.color_card !== undefined) updateData.color_card = patch.color_card;
+    if (patch.meta_monto !== undefined)
+      updateData.meta_monto =
+        patch.meta_monto != null && Number(patch.meta_monto) > 0
+          ? Math.trunc(Number(patch.meta_monto))
+          : null;
+    if (patch.meta_fecha_inicio !== undefined)
+      updateData.meta_fecha_inicio = patch.meta_fecha_inicio || null;
+    if (patch.meta_fecha_objetivo !== undefined)
+      updateData.meta_fecha_objetivo = patch.meta_fecha_objetivo || null;
+    if (patch.ultimo_ajuste_at !== undefined)
+      updateData.ultimo_ajuste_at = patch.ultimo_ajuste_at || null;
     if (patch.saldo_inicial !== undefined)
       updateData.saldo_inicial = Math.trunc(Number(patch.saldo_inicial));
 
@@ -1531,6 +1560,79 @@ export async function updateCartera(
     console.error("Error en updateCartera:", err);
     throw err;
   }
+}
+
+export type CarteraMetaOrVisualPatch = Pick<
+  Cartera,
+  | "color_card"
+  | "meta_monto"
+  | "meta_fecha_inicio"
+  | "meta_fecha_objetivo"
+  | "ultimo_ajuste_at"
+>;
+
+/** Actualiza solo campos visuales / de meta de ahorro / conciliación de una cartera. */
+export async function updateCarteraMetaOrVisual(
+  id: string,
+  patch: Partial<CarteraMetaOrVisualPatch>,
+): Promise<boolean> {
+  const clean: Partial<Cartera> = {};
+  if (patch.color_card !== undefined) clean.color_card = patch.color_card;
+  if (patch.meta_monto !== undefined) clean.meta_monto = patch.meta_monto;
+  if (patch.meta_fecha_inicio !== undefined)
+    clean.meta_fecha_inicio = patch.meta_fecha_inicio;
+  if (patch.meta_fecha_objetivo !== undefined)
+    clean.meta_fecha_objetivo = patch.meta_fecha_objetivo;
+  if (patch.ultimo_ajuste_at !== undefined)
+    clean.ultimo_ajuste_at = patch.ultimo_ajuste_at;
+  return updateCartera(id, clean);
+}
+
+async function requireUserId(): Promise<string> {
+  const { data, error } = await supabase.auth.getSession();
+  const uid = data?.session?.user?.id;
+  if (error || !uid) {
+    throw new Error("Se requiere sesión activa");
+  }
+  return uid;
+}
+
+/** Omite un gasto recurrente solo para el ciclo indicado (no genera la transacción). */
+export async function omitirGastoRecurrenteCiclo(
+  recurrenteId: string,
+  ciclo: string,
+): Promise<void> {
+  const userId = await requireUserId();
+  const { error } = await supabase.from("gastos_recurrentes_omitidos").insert({
+    user_id: userId,
+    recurrente_id: recurrenteId,
+    ciclo,
+  });
+  // 23505 = ya estaba omitido: idempotente
+  if (error && error.code !== "23505") {
+    console.error("Error omitiendo gasto recurrente:", error);
+    throw error;
+  }
+  await fetchAppData(true);
+}
+
+/** Revierte la omisión de un gasto recurrente para el ciclo indicado. */
+export async function restaurarGastoRecurrenteCiclo(
+  recurrenteId: string,
+  ciclo: string,
+): Promise<void> {
+  const userId = await requireUserId();
+  const { error } = await supabase
+    .from("gastos_recurrentes_omitidos")
+    .delete()
+    .eq("user_id", userId)
+    .eq("recurrente_id", recurrenteId)
+    .eq("ciclo", ciclo);
+  if (error) {
+    console.error("Error restaurando gasto recurrente:", error);
+    throw error;
+  }
+  await fetchAppData(true);
 }
 
 export async function checkCarteraHasTransactions(
@@ -1634,7 +1736,7 @@ export async function fetchAppData(forceRefresh = false): Promise<AppData> {
   try {
     await processRecurringExpenses().catch(() => {});
 
-    const [carterasRes, catalogoRes, txsRes, recurrentesRes, prestamosRes, tanqueadasRes] =
+    const [carterasRes, catalogoRes, txsRes, recurrentesRes, prestamosRes, tanqueadasRes, omitidosRes] =
       await Promise.all([
         supabase
           .from("carteras")
@@ -1662,6 +1764,9 @@ export async function fetchAppData(forceRefresh = false): Promise<AppData> {
           .from("tanqueadas")
           .select("*")
           .order("fecha", { ascending: false }),
+        supabase
+          .from("gastos_recurrentes_omitidos")
+          .select("recurrente_id, ciclo, created_at"),
       ]);
 
     // Validación estricta de respuestas: Si alguna falla, lanzar y caer a caché
@@ -1688,6 +1793,18 @@ export async function fetchAppData(forceRefresh = false): Promise<AppData> {
     const recurrentesData = recurrentesRes.data || [];
     const prestamosData = prestamosRes.data || [];
     const tanqueadasData = tanqueadasRes.data || [];
+
+    // La tabla de omitidos es aditiva: si falla, no se invalida todo el snapshot
+    if (omitidosRes.error) {
+      console.warn("No se pudo leer gastos_recurrentes_omitidos:", omitidosRes.error);
+    }
+    const gastosRecurrentesOmitidos: GastoRecurrenteOmitido[] = (
+      omitidosRes.data || []
+    ).map((o: any) => ({
+      recurrente_id: String(o.recurrente_id),
+      ciclo: String(o.ciclo),
+      created_at: o.created_at || undefined,
+    }));
 
     // CORRECCIÓN D: Si carterasData.length === 0, lanzar error para impedir sobrescribir caché con ceros
     if (carterasData.length === 0) {
@@ -1962,6 +2079,12 @@ export async function fetchAppData(forceRefresh = false): Promise<AppData> {
             c.limite_credito != null
               ? Math.trunc(Number(c.limite_credito))
               : null,
+          color_card: c.color_card || null,
+          meta_monto:
+            c.meta_monto != null ? Math.trunc(Number(c.meta_monto)) : null,
+          meta_fecha_inicio: c.meta_fecha_inicio || null,
+          meta_fecha_objetivo: c.meta_fecha_objetivo || null,
+          ultimo_ajuste_at: c.ultimo_ajuste_at || null,
         };
       })
       .sort((a, b) => (a.orden ?? 99) - (b.orden ?? 99));
@@ -1995,6 +2118,7 @@ export async function fetchAppData(forceRefresh = false): Promise<AppData> {
       presupuestos,
       carteras: carterasMapped,
       gastosRecurrentes,
+      gastosRecurrentesOmitidos,
       catalogo,
       prestamos,
       tanqueadas,
