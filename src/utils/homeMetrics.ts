@@ -1,33 +1,14 @@
 import type {
-  CarteraInfo,
   GastoRecurrente,
   GastoRecurrenteOmitido,
   PresupuestoItem,
   CatalogoItem,
   Transaccion,
 } from '../types/finance';
-import { getDaysInBogotaMonth, getPayrollCycleId } from './format';
-import { computeCycleForDateStr, getPeriodRange, toBogotaDateStr } from './periodFilter';
-import { computeCardStatement, isCreditWallet } from './creditCardCycle';
+import { getPayrollCycleId } from './format';
+import { getPeriodRange, toBogotaDateStr } from './periodFilter';
 
 // ── Tipos de salida ──────────────────────────────────────────
-
-export interface TarjetaProxima {
-  wallet: CarteraInfo;
-  diasRestantes: number;
-  monto: number;
-  periodoLegible: string;
-}
-
-export interface PagoProximo {
-  id: string;
-  nombre: string;
-  monto: number;
-  fecha: string; // YYYY-MM-DD
-  diasFaltan: number;
-  etiqueta: string; // Hoy | Mañana | En X días
-  macroCategoria: string;
-}
 
 export interface PresupuestoMacroResumen {
   macro: string;
@@ -38,9 +19,11 @@ export interface PresupuestoMacroResumen {
 }
 
 export interface DiaGasto {
-  fecha: string;
+  dateStr: string;
   label: string;
-  monto: number;
+  fechaCorta: string; // ej. "Mié 9 dic" o "Hoy"
+  total: number;
+  cantidadGastos: number;
   esHoy: boolean;
 }
 
@@ -55,19 +38,15 @@ export interface HomeMetrics {
   gastoSemana: number;
   promedioDiario: number;
   diasTranscurridosCiclo: number;
-  tarjeta: TarjetaProxima | null;
-  proximosPagos: PagoProximo[];
-  totalProximos30: number;
   topPresupuestos: PresupuestoMacroResumen[];
   presupuestoCiclo: PresupuestoMacroResumen;
-  ultimos7: DiaGasto[];
+  ultimos7Dias: DiaGasto[];
   topMacro7: string | null;
   max7: number;
 }
 
 export interface HomeMetricsInput {
   transacciones: Transaccion[];
-  carteras: CarteraInfo[];
   presupuestos: PresupuestoItem[];
   gastosRecurrentes: GastoRecurrente[];
   gastosRecurrentesOmitidos?: GastoRecurrenteOmitido[];
@@ -99,6 +78,8 @@ function diffDays(from: string, to: string): number {
 }
 
 const WEEKDAY_LETTERS = ['D', 'L', 'M', 'M', 'J', 'V', 'S'];
+const WEEKDAY_SHORT = ['Dom', 'Lun', 'Mar', 'Mié', 'Jue', 'Vie', 'Sáb'];
+const MONTH_SHORT = ['ene', 'feb', 'mar', 'abr', 'may', 'jun', 'jul', 'ago', 'sep', 'oct', 'nov', 'dic'];
 
 function normalize(s: string | undefined | null): string {
   return (s || '')
@@ -118,97 +99,16 @@ function txMonto(t: Transaccion): number {
 
 const MACROS_INGRESO = new Set(['ingresos laborales', 'otros ingresos']);
 
-export function buildOmitidosSet(omitidos?: GastoRecurrenteOmitido[]): Set<string> {
+function buildOmitidosSet(omitidos?: GastoRecurrenteOmitido[]): Set<string> {
   return new Set((omitidos || []).map(o => `${o.recurrente_id}|${o.ciclo}`));
 }
-
-// ── Tarjeta de crédito (usa la fuente única creditCardCycle.ts) ──
-
-function pickTarjeta(carteras: CarteraInfo[], txs: Transaccion[], todayStr: string): TarjetaProxima | null {
-  const candidatas: TarjetaProxima[] = [];
-
-  for (const w of carteras) {
-    if (w.activa === false || !isCreditWallet(w)) continue;
-    if (w.dia_corte == null || w.dia_pago == null) continue;
-
-    const st = computeCardStatement(w, txs, { todayStr });
-    candidatas.push({
-      wallet: w,
-      diasRestantes: st.cycle.diffDays,
-      monto: st.montoAPagar,
-      periodoLegible: st.cycle.periodoLegible,
-    });
-  }
-
-  if (candidatas.length === 0) return null;
-
-  // Prioridad: la que vence más pronto (sin vencidas), desempata por mayor monto.
-  candidatas.sort((a, b) => {
-    const aa = a.diasRestantes >= 0 ? a.diasRestantes : 999 - a.diasRestantes;
-    const bb = b.diasRestantes >= 0 ? b.diasRestantes : 999 - b.diasRestantes;
-    return aa - bb || b.monto - a.monto;
-  });
-  return candidatas[0];
-}
-
-// ── Próximos pagos recurrentes ──
-
-function etiquetaDias(n: number): string {
-  if (n <= 0) return 'Hoy';
-  if (n === 1) return 'Mañana';
-  return `En ${n} días`;
-}
-
-function computeProximosPagos(
-  recurrentes: GastoRecurrente[],
-  omitidos: Set<string>,
-  todayStr: string,
-): PagoProximo[] {
-  const limite = addDays(todayStr, 30);
-  const [ty, tm] = todayStr.split('-').map(Number);
-  const out: PagoProximo[] = [];
-
-  for (const r of recurrentes) {
-    if (!r.activo) continue;
-    const dia = Math.max(1, Math.trunc(Number(r.diaPago) || 1));
-
-    for (let offset = 0; offset <= 2; offset++) {
-      const idx = tm - 1 + offset;
-      const y = ty + Math.floor(idx / 12);
-      const m = (idx % 12) + 1;
-      const eff = Math.min(dia, getDaysInBogotaMonth(y, m)); // acota 29–31 al último día
-      const fecha = `${y}-${String(m).padStart(2, '0')}-${String(eff).padStart(2, '0')}`;
-      if (fecha < todayStr) continue;
-      if (fecha > limite) break;
-      const ciclo = computeCycleForDateStr(fecha);
-      if (r.ultimoCicloEjecutado && ciclo === r.ultimoCicloEjecutado) continue;
-      if (omitidos.has(`${r.id}|${ciclo}`)) continue;
-
-      const diasFaltan = diffDays(todayStr, fecha);
-      out.push({
-        id: r.id,
-        nombre: r.nombre,
-        monto: Math.trunc(Number(r.monto) || 0),
-        fecha,
-        diasFaltan,
-        etiqueta: etiquetaDias(diasFaltan),
-        macroCategoria: r.macroCategoria,
-      });
-      break;
-    }
-  }
-
-  return out.sort((a, b) => a.diasFaltan - b.diasFaltan || b.monto - a.monto);
-}
-
-// ── Presupuesto por macro ──
 
 function buildResumen(macro: string, gastado: number, presupuesto: number): PresupuestoMacroResumen {
   const pct = presupuesto > 0 ? (gastado / presupuesto) * 100 : 0;
   return { macro, gastado, presupuesto, pct, restante: presupuesto - gastado };
 }
 
-// ── Función principal ──
+// ── Función principal ────────────────────────────────────────
 
 export function computeHomeMetrics(input: HomeMetricsInput): HomeMetrics {
   const now = input.now ?? new Date();
@@ -251,11 +151,6 @@ export function computeHomeMetrics(input: HomeMetricsInput): HomeMetrics {
   const diasTranscurridosCiclo = Math.max(1, diffDays(desde, todayStr) + 1);
   const promedioDiario = Math.trunc(gastadoCiclo / Math.max(1, diasTranscurridosCiclo));
 
-  // Tarjeta y próximos pagos
-  const tarjeta = pickTarjeta(input.carteras, input.transacciones, todayStr);
-  const todosProximos = computeProximosPagos(input.gastosRecurrentes, omitidos, todayStr);
-  const totalProximos30 = todosProximos.reduce((s, p) => s + p.monto, 0);
-
   // Presupuestos por macro (solo gasto)
   const presMap = new Map<string, number>();
   for (const p of input.presupuestos) {
@@ -288,21 +183,26 @@ export function computeHomeMetrics(input: HomeMetricsInput): HomeMetrics {
 
   const presupuestoCiclo = buildResumen('Todo el ciclo', gastadoCiclo, presupuestoTotal);
 
-  // Últimos 7 días
-  const ultimos7: DiaGasto[] = [];
+  // Últimos 7 días (con dateStr, fechaCorta, total y cantidadGastos)
+  const ultimos7Dias: DiaGasto[] = [];
   for (let i = 6; i >= 0; i--) {
-    const fecha = addDays(todayStr, -i);
-    const monto = gastos
-      .filter(t => toBogotaDateStr(t.fecha) === fecha)
-      .reduce((s, t) => s + txMonto(t), 0);
-    ultimos7.push({
-      fecha,
-      label: i === 0 ? 'Hoy' : WEEKDAY_LETTERS[new Date(parseStr(fecha)).getUTCDay()],
-      monto,
-      esHoy: i === 0,
+    const dateStr = addDays(todayStr, -i);
+    const delDia = gastos.filter(t => toBogotaDateStr(t.fecha) === dateStr);
+    const total = delDia.reduce((s, t) => s + txMonto(t), 0);
+    const utcDay = new Date(parseStr(dateStr)).getUTCDay();
+    const [, m, d] = dateStr.split('-').map(Number);
+    const esHoy = i === 0;
+    ultimos7Dias.push({
+      dateStr,
+      label: esHoy ? 'Hoy' : WEEKDAY_LETTERS[utcDay],
+      fechaCorta: esHoy ? 'Hoy' : `${WEEKDAY_SHORT[utcDay]} ${d} ${MONTH_SHORT[m - 1]}`,
+      total,
+      cantidadGastos: delDia.length,
+      esHoy,
     });
   }
-  const desde7 = ultimos7[0].fecha;
+
+  const desde7 = ultimos7Dias[0].dateStr;
   const macro7 = new Map<string, { nombre: string; total: number }>();
   for (const t of gastos) {
     const d = toBogotaDateStr(t.fecha);
@@ -326,13 +226,10 @@ export function computeHomeMetrics(input: HomeMetricsInput): HomeMetrics {
     gastoSemana,
     promedioDiario,
     diasTranscurridosCiclo,
-    tarjeta,
-    proximosPagos: todosProximos.slice(0, 4),
-    totalProximos30,
     topPresupuestos,
     presupuestoCiclo,
-    ultimos7,
+    ultimos7Dias,
     topMacro7: top7 ? top7.nombre : null,
-    max7: Math.max(0, ...ultimos7.map(d => d.monto)),
+    max7: Math.max(0, ...ultimos7Dias.map(d => d.total)),
   };
 }

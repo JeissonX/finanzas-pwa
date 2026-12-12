@@ -140,7 +140,8 @@ export default function CreditCardCycleModal({
     [wallet, allTxs, editCorte, editPago],
   );
 
-  const { cycle, consumos, totalPagar, saldoUsado, limite, disponible, pctUsado, montoAPagar } = statement;
+  const { cycle, consumos, totalConsumosCorte, deudaActual, limite, disponible, usadoPct, montoAPagar } = statement;
+  const pagoSugerido = montoAPagar > 0 ? montoAPagar : deudaActual;
 
   const handleSelectColor = async (key: string) => {
     haptic();
@@ -159,7 +160,7 @@ export default function CreditCardCycleModal({
   };
 
   const handleConfirmPay = async () => {
-    if (montoAPagar <= 0) return;
+    if (pagoSugerido <= 0) return;
     setPaying(true);
     haptic(40);
     setFeedback(null);
@@ -168,7 +169,7 @@ export default function CreditCardCycleModal({
         id: crypto.randomUUID(),
         fecha: new Date().toISOString(),
         tipo: 'TRANSFERENCIA',
-        monto: Math.trunc(montoAPagar),
+        monto: Math.trunc(pagoSugerido),
         cuenta: payOrigin,
         cuentaOrigen: payOrigin,
         cuentaDestino: wallet.nombre,
@@ -184,7 +185,7 @@ export default function CreditCardCycleModal({
       await saveTransaction(tx);
       await fetchAppData(true);
       setShowPayForm(false);
-      setFeedback({ text: `Pago de ${formatCOP(montoAPagar)} registrado desde ${payOrigin}.` });
+      setFeedback({ text: `Pago de ${formatCOP(pagoSugerido)} registrado desde ${payOrigin}.` });
       onUpdated?.();
     } catch (err: any) {
       setFeedback({ text: err?.message || 'Error registrando el pago.', isError: true });
@@ -195,7 +196,7 @@ export default function CreditCardCycleModal({
 
   const handleOpenAdjust = () => {
     haptic();
-    setUsedInput(saldoUsado > 0 ? formatDisplay(String(saldoUsado)) : '0');
+    setUsedInput(deudaActual > 0 ? formatDisplay(String(deudaActual)) : '0');
     setShowAdjustForm(prev => !prev);
   };
 
@@ -329,8 +330,8 @@ export default function CreditCardCycleModal({
             <CreditCardVisual
               nombre={wallet.nombre}
               colorKey={cardColor}
-              disponible={disponible}
-              pctUsado={pctUsado}
+              disponible={disponible ?? 0}
+              pctUsado={usadoPct}
               hasLimit={limite > 0}
               formatMoney={formatCOP}
               compact
@@ -380,14 +381,17 @@ export default function CreditCardCycleModal({
             <div className="flex items-start justify-between gap-2">
               <div>
                 <p className="text-[11px] font-semibold text-slate-500 dark:text-slate-400">
-                  Monto a pagar ({cycle.periodoLegible})
+                  Monto a pagar del corte ({cycle.periodoLegible})
                 </p>
                 <p className="text-2xl font-bold tabular-nums text-slate-900 dark:text-slate-100 mt-0.5">
                   {formatCOP(montoAPagar)}
                 </p>
-                {totalPagar === 0 && saldoUsado > 0 && (
-                  <p className="text-[10px] text-slate-500 dark:text-slate-400 mt-0.5">
-                    Basado en crédito usado total (sin compras en el corte actual)
+                <p className="text-[11px] text-slate-600 dark:text-slate-400 mt-0.5 tabular-nums">
+                  Deuda actual: <strong className="text-slate-900 dark:text-slate-200">{formatCOP(deudaActual)}</strong>
+                </p>
+                {totalConsumosCorte > deudaActual && (
+                  <p className="text-[10px] text-emerald-700 dark:text-emerald-400 mt-0.5 tabular-nums">
+                    Consumos del corte: {formatCOP(totalConsumosCorte)} · Ya tienes abonos/ajustes aplicados
                   </p>
                 )}
               </div>
@@ -406,7 +410,7 @@ export default function CreditCardCycleModal({
             <div className="grid grid-cols-2 gap-2 pt-1">
               <button
                 type="button"
-                disabled={montoAPagar <= 0 || paying}
+                disabled={pagoSugerido <= 0 || paying}
                 onClick={() => {
                   haptic();
                   setShowPayForm(p => !p);
@@ -426,7 +430,7 @@ export default function CreditCardCycleModal({
                     tipo: 'TRANSFERENCIA',
                     cuentaDestino: wallet.nombre,
                     subcategoria: 'Pago Tarjeta de Crédito',
-                    monto: montoAPagar > 0 ? montoAPagar : undefined,
+                    monto: pagoSugerido > 0 ? pagoSugerido : undefined,
                   });
                 }}
                 className="py-2.5 px-3 rounded-xl bg-white dark:bg-slate-900 hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-800 dark:text-slate-100 border border-slate-200 dark:border-slate-700 text-xs font-bold transition cursor-pointer flex items-center justify-center gap-1.5"
@@ -437,10 +441,10 @@ export default function CreditCardCycleModal({
             </div>
 
             {/* Selector rápido para confirmar pago total */}
-            {showPayForm && montoAPagar > 0 && (
+            {showPayForm && pagoSugerido > 0 && (
               <div className="pt-3 border-t border-slate-200 dark:border-slate-800 space-y-2.5">
                 <label className="block text-[11px] font-semibold text-slate-600 dark:text-slate-400">
-                  Pagar {formatCOP(montoAPagar)} desde:
+                  Pagar {formatCOP(pagoSugerido)} desde:
                 </label>
                 <select
                   value={payOrigin}
@@ -496,10 +500,10 @@ export default function CreditCardCycleModal({
             <div className="grid grid-cols-2 gap-2.5">
               <div className="p-3 rounded-xl bg-slate-50 dark:bg-slate-950/60 border border-slate-100 dark:border-slate-800">
                 <p className="text-[10px] font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400">
-                  Crédito usado
+                  Deuda actual
                 </p>
                 <p className="text-sm font-bold tabular-nums text-rose-600 dark:text-rose-400 mt-0.5">
-                  {formatCOP(saldoUsado)}
+                  {formatCOP(deudaActual)}
                 </p>
               </div>
               <div className="p-3 rounded-xl bg-slate-50 dark:bg-slate-950/60 border border-slate-100 dark:border-slate-800">
@@ -507,7 +511,7 @@ export default function CreditCardCycleModal({
                   Disponible
                 </p>
                 <p className="text-sm font-bold tabular-nums text-emerald-600 dark:text-emerald-400 mt-0.5">
-                  {limite > 0 ? formatCOP(disponible) : 'Sin límite'}
+                  {disponible !== null ? formatCOP(disponible) : 'Sin límite'}
                 </p>
               </div>
             </div>
@@ -557,7 +561,7 @@ export default function CreditCardCycleModal({
                 </h3>
               </div>
               <span className="text-[11px] font-bold px-2 py-0.5 rounded-md bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 tabular-nums">
-                {consumos.length} mov. · {formatCOP(totalPagar)}
+                {consumos.length} mov. · {formatCOP(totalConsumosCorte)}
               </span>
             </div>
 

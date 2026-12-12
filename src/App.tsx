@@ -815,14 +815,12 @@ function MainDashboard() {
           {tab === 'inicio' && (
             <HomeView
               transacciones={transacciones}
-              carteras={carteras}
               presupuestos={presupuestos}
               gastosRecurrentes={gastosRecurrentes}
               gastosRecurrentesOmitidos={gastosRecurrentesOmitidos}
               catalogo={catalogo}
               cicloActivo={getPayrollCycleId()}
               onNavigate={navigateTo}
-              onOpenRegister={openRegister}
             />
           )}
           {tab === 'mas' && (

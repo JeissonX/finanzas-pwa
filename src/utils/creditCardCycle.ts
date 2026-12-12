@@ -107,12 +107,17 @@ export function getWalletSaldo(c: CarteraInfo): number {
 export interface CardStatement {
   cycle: CardCycle;
   consumos: Transaccion[];
-  totalPagar: number; // consumos del corte actual
-  saldoUsado: number; // deuda total de la tarjeta
+  /** Suma bruta de gastos en la ventana del corte (referencia). */
+  totalConsumosCorte: number;
+  /** Deuda real actual de la cartera: Math.max(0, -saldo_actual). */
+  deudaActual: number;
   limite: number;
-  disponible: number;
-  pctUsado: number; // 0..100
-  montoAPagar: number; // sugerido para "Marcar como pagado"
+  /** Cupo disponible real (null si la tarjeta no tiene limite_credito > 0). */
+  disponible: number | null;
+  /** Porcentaje de uso estrictamente sobre deudaActual / limite. */
+  usadoPct: number;
+  /** Monto a pagar del corte, acotado siempre a <= deudaActual. */
+  montoAPagar: number;
 }
 
 export function computeCardStatement(
@@ -136,19 +141,35 @@ export function computeCardStatement(
     })
     .sort((a, b) => new Date(b.fecha).getTime() - new Date(a.fecha).getTime());
 
-  const totalPagar = consumos.reduce((s, t) => s + Math.trunc(Number(t.monto) || 0), 0);
+  const totalConsumosCorte = consumos.reduce((s, t) => s + Math.trunc(Number(t.monto) || 0), 0);
 
-  // saldo_actual negativo = deuda total (misma convención de siempre)
-  const saldo = getWalletSaldo(wallet);
-  const saldoUsado = saldo < 0 ? Math.abs(saldo) : Math.max(0, totalPagar);
+  // Única fuente de verdad contable: deuda real = Math.max(0, -saldo_actual)
+  const deudaActual = Math.max(0, Math.trunc(-getWalletSaldo(wallet)));
 
   const limite =
     wallet.limite_credito != null && Number(wallet.limite_credito) > 0
       ? Math.trunc(Number(wallet.limite_credito))
       : 0;
-  const disponible = limite > 0 ? Math.max(0, limite - saldoUsado) : 0;
-  const pctUsado = limite > 0 ? Math.min(100, Math.max(0, (saldoUsado / limite) * 100)) : 0;
-  const montoAPagar = totalPagar > 0 ? totalPagar : saldoUsado;
+  const disponible = limite > 0 ? Math.max(0, Math.trunc(limite - deudaActual)) : null;
+  const usadoPct = limite > 0 ? Math.min(100, Math.max(0, (deudaActual / limite) * 100)) : 0;
 
-  return { cycle, consumos, totalPagar, saldoUsado, limite, disponible, pctUsado, montoAPagar };
+  let montoAPagar = 0;
+  if (deudaActual === 0) {
+    montoAPagar = 0;
+  } else if (totalConsumosCorte > 0) {
+    montoAPagar = Math.min(totalConsumosCorte, deudaActual);
+  } else {
+    montoAPagar = deudaActual;
+  }
+
+  return {
+    cycle,
+    consumos,
+    totalConsumosCorte,
+    deudaActual,
+    limite,
+    disponible,
+    usadoPct,
+    montoAPagar,
+  };
 }

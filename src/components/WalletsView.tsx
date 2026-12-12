@@ -37,7 +37,6 @@ import {
   archiveOrDeleteCartera,
   checkCarteraHasTransactions,
   createPrestamo,
-  cobrarPrestamo,
 } from '../services/api';
 import WalletModal from './WalletModal';
 import CreditCardCycleModal from './CreditCardCycleModal';
@@ -194,13 +193,6 @@ export default function WalletsView({
   const [prestamoNota, setPrestamoNota] = useState('');
   const [isSavingPrestamo, setIsSavingPrestamo] = useState(false);
   const [errorPrestamo, setErrorPrestamo] = useState<string | null>(null);
-
-  // Modal cobro de préstamo
-  const [prestamoToCobrar, setPrestamoToCobrar] = useState<Prestamo | null>(null);
-  const [cobrarCuentaDestino, setCobrarCuentaDestino] = useState('');
-  const [cobrarFechaPago, setCobrarFechaPago] = useState(getTodayBogotaStr);
-  const [isCobrandoPrestamo, setIsCobrandoPrestamo] = useState(false);
-  const [errorCobro, setErrorCobro] = useState<string | null>(null);
 
   const cicloActivo = getCycleLabel();
 
@@ -723,33 +715,6 @@ export default function WalletsView({
     }
   };
 
-  const handleConfirmCobrar = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!prestamoToCobrar) return;
-    if (!cobrarCuentaDestino.trim()) {
-      setErrorCobro('Debes seleccionar la cuenta donde ingresó el dinero');
-      return;
-    }
-
-    setIsCobrandoPrestamo(true);
-    setErrorCobro(null);
-    haptic(50);
-    try {
-      await cobrarPrestamo(prestamoToCobrar.id, cobrarCuentaDestino.trim(), cobrarFechaPago || getTodayBogotaStr());
-      const deudor = prestamoToCobrar.deudor;
-      setPrestamoToCobrar(null);
-      setAdjustSuccessMsg(`Préstamo de ${deudor} marcado como cobrado exitosamente.`);
-      if (adjustMsgTimerRef.current) clearTimeout(adjustMsgTimerRef.current);
-      adjustMsgTimerRef.current = setTimeout(() => setAdjustSuccessMsg(null), 3000);
-      await fetchSaldos(true);
-    } catch (err: any) {
-      console.error('Error cobrando préstamo:', err);
-      setErrorCobro(err?.message || 'Error al cobrar el préstamo');
-    } finally {
-      setIsCobrandoPrestamo(false);
-    }
-  };
-
   const { archivedCarteras, walletItems, netTotal, activos, pasivos } = useMemo(() => {
     const active = carterasDb.filter(c => c.activa !== false);
     const archived = carterasDb.filter(c => c.activa === false);
@@ -810,11 +775,10 @@ export default function WalletsView({
 
     if (cards.length === 0) return null;
 
-    const totalPorPagar = cards.reduce((s, c) => s + c.statement.montoAPagar, 0);
-    const totalUsado = cards.reduce((s, c) => s + c.statement.saldoUsado, 0);
+    const totalDeuda = cards.reduce((s, c) => s + c.statement.deudaActual, 0);
     const totalLimite = cards.reduce((s, c) => s + c.statement.limite, 0);
-    const totalDisponible = cards.reduce((s, c) => s + c.statement.disponible, 0);
-    const pctGlobal = totalLimite > 0 ? Math.min(100, Math.max(0, (totalUsado / totalLimite) * 100)) : 0;
+    const totalDisponible = cards.reduce((s, c) => s + (c.statement.disponible ?? 0), 0);
+    const pctGlobal = totalLimite > 0 ? Math.min(100, Math.max(0, (totalDeuda / totalLimite) * 100)) : 0;
 
     const sortedByDue = [...cards].sort((a, b) => {
       const da = a.statement.cycle.diffDays >= 0 ? a.statement.cycle.diffDays : 999 - a.statement.cycle.diffDays;
@@ -824,8 +788,7 @@ export default function WalletsView({
 
     return {
       cards,
-      totalPorPagar,
-      totalUsado,
+      totalDeuda,
       totalLimite,
       totalDisponible,
       pctGlobal,
@@ -1424,7 +1387,7 @@ export default function WalletsView({
                   Tarjetas de crédito · Por pagar
                 </p>
                 <p className="text-2xl font-bold tabular-nums text-slate-900 dark:text-slate-100 mt-0.5">
-                  {maskCOP(creditCardsData.totalPorPagar)}
+                  {maskCOP(creditCardsData.totalDeuda)}
                 </p>
               </div>
               {creditCardsData.proximo && (
@@ -1479,8 +1442,8 @@ export default function WalletsView({
                     <CreditCardVisual
                       nombre={wallet.nombre}
                       colorKey={wallet.color_card}
-                      disponible={statement.disponible}
-                      pctUsado={statement.pctUsado}
+                      disponible={statement.disponible ?? 0}
+                      pctUsado={statement.usadoPct}
                       hasLimit={statement.limite > 0}
                       formatMoney={maskCOP}
                     />
@@ -1503,10 +1466,15 @@ export default function WalletsView({
                       </p>
                     </div>
                     <div className="text-right flex-shrink-0">
-                      <p className="text-[10px] text-slate-500 dark:text-slate-400">A pagar</p>
+                      <p className="text-[10px] text-slate-500 dark:text-slate-400">Deuda actual</p>
                       <p className="text-sm font-bold tabular-nums text-slate-900 dark:text-slate-100">
-                        {maskCOP(statement.montoAPagar)}
+                        {maskCOP(statement.deudaActual)}
                       </p>
+                      {statement.montoAPagar !== statement.deudaActual && statement.montoAPagar > 0 && (
+                        <p className="text-[10px] text-slate-500 dark:text-slate-400 tabular-nums">
+                          Corte: {maskCOP(statement.montoAPagar)}
+                        </p>
+                      )}
                     </div>
                   </div>
                 </button>
@@ -2105,131 +2073,6 @@ export default function WalletsView({
         </div>
       )}
 
-      {/* Modal: Confirmar Cobro de Préstamo */}
-      {prestamoToCobrar && (
-        <div
-          className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/60 backdrop-blur-sm animate-fade-in"
-          onClick={e => {
-            if (e.target === e.currentTarget && !isCobrandoPrestamo) {
-              haptic();
-              setPrestamoToCobrar(null);
-            }
-          }}
-          role="dialog"
-          aria-modal="true"
-        >
-          <div className="w-full max-w-md bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-3xl shadow-2xl overflow-hidden flex flex-col">
-            <div className="p-4 sm:p-5 border-b border-slate-100 dark:border-slate-800 flex items-center justify-between">
-              <div className="flex items-center gap-3">
-                <div className="w-10 h-10 rounded-2xl bg-emerald-50 dark:bg-emerald-950/50 border border-emerald-200 dark:border-emerald-800/60 flex items-center justify-center text-emerald-600 dark:text-emerald-400 shadow-sm">
-                  <CheckCircle2 size={20} />
-                </div>
-                <div>
-                  <h2 className="text-sm sm:text-base font-black text-slate-900 dark:text-slate-100">
-                    Marcar como Pagado
-                  </h2>
-                  <p className="text-[11px] text-slate-500 dark:text-slate-400">
-                    Registra la entrada del dinero devuelto
-                  </p>
-                </div>
-              </div>
-
-              <button
-                type="button"
-                onClick={() => {
-                  haptic();
-                  setPrestamoToCobrar(null);
-                }}
-                disabled={isCobrandoPrestamo}
-                className="p-2 rounded-xl text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 transition cursor-pointer disabled:opacity-50"
-              >
-                <X size={18} />
-              </button>
-            </div>
-
-            {errorCobro && (
-              <div className="mx-4 sm:mx-5 mt-4 p-3 rounded-2xl bg-rose-50 dark:bg-rose-950/40 border border-rose-200 dark:border-rose-800 text-rose-800 dark:text-rose-300 text-xs font-semibold">
-                {errorCobro}
-              </div>
-            )}
-
-            <form onSubmit={handleConfirmCobrar} className="p-4 sm:p-5 space-y-3.5">
-              <div className="p-3 rounded-2xl bg-slate-50 dark:bg-slate-950/60 border border-slate-100 dark:border-slate-800 text-xs space-y-1">
-                <div className="flex justify-between">
-                  <span className="text-slate-500 dark:text-slate-400">Deudor:</span>
-                  <span className="font-bold text-slate-900 dark:text-slate-100">{prestamoToCobrar.deudor}</span>
-                </div>
-                <div className="flex justify-between">
-                  <span className="text-slate-500 dark:text-slate-400">Monto a recibir:</span>
-                  <span className="font-mono font-bold text-emerald-600 dark:text-emerald-400">{formatCOP(prestamoToCobrar.monto)}</span>
-                </div>
-                {prestamoToCobrar.nota && (
-                  <div className="flex justify-between">
-                    <span className="text-slate-500 dark:text-slate-400">Concepto:</span>
-                    <span className="italic text-slate-700 dark:text-slate-300">{prestamoToCobrar.nota}</span>
-                  </div>
-                )}
-              </div>
-
-              <div>
-                <label className="text-[11px] font-bold uppercase tracking-wider text-slate-600 dark:text-slate-400 block mb-1">
-                  Cuenta de Destino (dónde recibes la plata) *
-                </label>
-                <select
-                  required
-                  value={cobrarCuentaDestino}
-                  onChange={e => setCobrarCuentaDestino(e.target.value)}
-                  className="w-full px-3.5 py-2.5 rounded-2xl bg-slate-50 dark:bg-slate-950/60 border border-slate-200 dark:border-slate-800 text-xs sm:text-sm font-semibold text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-slate-900 dark:focus:ring-slate-100 transition shadow-sm"
-                >
-                  {carterasLiquidas.map(c => (
-                    <option key={c.id || c.nombre} value={c.nombre}>
-                      {c.icono || '💳'} {c.nombre}
-                    </option>
-                  ))}
-                </select>
-              </div>
-
-              <div>
-                <label className="text-[11px] font-bold uppercase tracking-wider text-slate-600 dark:text-slate-400 block mb-1">
-                  Fecha del Pago *
-                </label>
-                <input
-                  type="date"
-                  required
-                  value={cobrarFechaPago}
-                  onChange={e => setCobrarFechaPago(e.target.value)}
-                  className="w-full px-3.5 py-2.5 rounded-2xl bg-slate-50 dark:bg-slate-950/60 border border-slate-200 dark:border-slate-800 text-xs sm:text-sm font-semibold text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-slate-900 dark:focus:ring-slate-100 transition shadow-sm"
-                />
-              </div>
-
-              <div className="flex items-center gap-2 pt-2">
-                <button
-                  type="button"
-                  onClick={() => setPrestamoToCobrar(null)}
-                  disabled={isCobrandoPrestamo}
-                  className="flex-1 py-2.5 rounded-xl text-xs font-bold text-slate-600 dark:text-slate-400 bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 transition cursor-pointer"
-                >
-                  Cancelar
-                </button>
-                <button
-                  type="submit"
-                  disabled={isCobrandoPrestamo || !cobrarCuentaDestino.trim()}
-                  className="flex-1 py-2.5 rounded-xl text-xs font-bold text-white bg-emerald-600 hover:bg-emerald-700 dark:bg-emerald-500 dark:hover:bg-emerald-600 disabled:opacity-40 transition flex items-center justify-center gap-1.5 shadow-sm cursor-pointer"
-                >
-                  {isCobrandoPrestamo ? (
-                    <>
-                      <RefreshCw size={14} className="animate-spin" />
-                      <span>Procesando…</span>
-                    </>
-                  ) : (
-                    <span>Confirmar Cobro</span>
-                  )}
-                </button>
-              </div>
-            </form>
-          </div>
-        </div>
-      )}
     </div>
   );
 }
