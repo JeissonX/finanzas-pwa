@@ -15,13 +15,13 @@ import {
   EyeOff,
 } from 'lucide-react';
 import {
-  formatCOP,
   formatDisplay,
   parseAmount,
   progressColor,
   progressTextColor,
   haptic,
 } from '../utils/format';
+import { usePrivacy } from '../context/PrivacyContext';
 import type { PresupuestoItem, CatalogoItem, Transaccion } from '../types/finance';
 import PeriodSelector from './PeriodSelector';
 import {
@@ -135,6 +135,7 @@ const MEDIOS_PAGO_DEFAULT = [
 ];
 
 export default function BudgetAccordion({ transacciones = [] }: { transacciones?: Transaccion[] }) {
+  const { maskCOP } = usePrivacy();
   const [appData, setAppData] = useState<AppData | null>(null);
   const [tipoFiltro, setTipoFiltro] = useState<'GASTO' | 'INGRESO'>('GASTO');
   const [mostrarArchivadas, setMostrarArchivadas] = useState(false);
@@ -750,7 +751,7 @@ export default function BudgetAccordion({ transacciones = [] }: { transacciones?
   }, [newTipo, categoriesGasto, categoriesIngreso]);
 
   return (
-    <div className="flex flex-col gap-3 px-4 pb-4 pt-3 animate-fade-in max-w-lg mx-auto w-full">
+    <div className="flex flex-col gap-3 px-4 pb-28 pt-3 animate-fade-in max-w-lg mx-auto w-full">
       {/* Toast Feedback */}
       {feedback && (
         <div
@@ -836,7 +837,7 @@ export default function BudgetAccordion({ transacciones = [] }: { transacciones?
                   {isCicloCompleto ? 'Total del Ciclo' : 'Total del Periodo'}
                 </p>
                 <p className="text-3xl font-black text-slate-900 dark:text-slate-100 mt-0.5">
-                  {formatCOP(totalGastado)}
+                  {maskCOP(totalGastado)}
                 </p>
                 {!isCicloCompleto && (
                   <p className="text-[11px] font-medium text-slate-500 dark:text-slate-400 mt-0.5">
@@ -849,7 +850,7 @@ export default function BudgetAccordion({ transacciones = [] }: { transacciones?
                   {isCicloCompleto ? 'Presupuesto' : 'Presupuesto Base'}
                 </p>
                 <p className="text-sm font-bold text-slate-900 dark:text-slate-100">
-                  {formatCOP(totalPresupuesto)}
+                  {maskCOP(totalPresupuesto)}
                 </p>
                 {isCicloCompleto && (
                   <p className={`text-xs font-black mt-0.5 ${progressTextColor(globalPct)}`}>
@@ -898,13 +899,13 @@ export default function BudgetAccordion({ transacciones = [] }: { transacciones?
                                 {pct.toFixed(0)}%
                               </span>
                               <span className="text-[11px] font-semibold text-slate-600 dark:text-slate-400">
-                                {formatCOP(totalSubGastado)} / {formatCOP(cat.presupuesto)}
+                                {maskCOP(totalSubGastado)} / {maskCOP(cat.presupuesto)}
                               </span>
                             </>
                           ) : (
                             <div className="text-right">
                               <span className="text-xs font-black text-slate-900 dark:text-slate-100 font-mono">
-                                {formatCOP(totalSubGastado)}
+                                {maskCOP(totalSubGastado)}
                               </span>
                               <span className="text-[10px] text-slate-400 dark:text-slate-500 font-medium ml-1.5">
                                 ({cat.count} {cat.count === 1 ? 'mov.' : 'mov.'})
@@ -928,15 +929,15 @@ export default function BudgetAccordion({ transacciones = [] }: { transacciones?
                               }`}
                             >
                               {remaining >= 0
-                                ? `Disponible: ${formatCOP(remaining)}`
-                                : `⚠ Excedido: ${formatCOP(Math.abs(remaining))}`}
+                                ? `Disponible: ${maskCOP(remaining)}`
+                                : `⚠ Excedido: ${maskCOP(Math.abs(remaining))}`}
                             </span>
                           </div>
                         </>
                       ) : (
                         <div className="mt-1 flex items-center justify-between text-[10px] text-slate-500 dark:text-slate-400 font-medium">
                           <span>{cat.count} {cat.count === 1 ? 'movimiento en rango' : 'movimientos en rango'}</span>
-                          <span>Base mensual: {formatCOP(cat.presupuesto)}</span>
+                          <span>Base mensual: {maskCOP(cat.presupuesto)}</span>
                         </div>
                       )}
                     </div>
@@ -1041,13 +1042,13 @@ export default function BudgetAccordion({ transacciones = [] }: { transacciones?
                                       {subPct.toFixed(0)}%
                                     </span>
                                     <span className="text-[11px] font-medium text-slate-600 dark:text-slate-400">
-                                      {formatCOP(subGastado)} / {formatCOP(sub.presupuesto)}
+                                      {maskCOP(subGastado)} / {maskCOP(sub.presupuesto)}
                                     </span>
                                   </>
                                 ) : (
                                   <div className="text-right">
                                     <span className="text-[11px] font-bold text-slate-900 dark:text-slate-100 font-mono">
-                                      {formatCOP(subGastado)}
+                                      {maskCOP(subGastado)}
                                     </span>
                                     <span className="text-[10px] text-slate-400 dark:text-slate-500 ml-1">
                                       ({sub.count} {sub.count === 1 ? 'mov.' : 'mov.'})
@@ -1100,13 +1101,13 @@ export default function BudgetAccordion({ transacciones = [] }: { transacciones?
                                   }`}
                                 >
                                   {subRemaining >= 0
-                                    ? `Disponible: ${formatCOP(subRemaining)}`
-                                    : `⚠ Excedido: ${formatCOP(Math.abs(subRemaining))}`}
+                                    ? `Disponible: ${maskCOP(subRemaining)}`
+                                    : `⚠ Excedido: ${maskCOP(Math.abs(subRemaining))}`}
                                 </p>
                               </>
                             ) : (
                               <p className="text-[10px] mt-0.5 text-slate-500 dark:text-slate-400 font-medium">
-                                {sub.count > 0 ? `${sub.count} mov. en rango` : 'Sin movimientos en rango'} · Base: {formatCOP(sub.presupuesto)}
+                                {sub.count > 0 ? `${sub.count} mov. en rango` : 'Sin movimientos en rango'} · Base: {maskCOP(sub.presupuesto)}
                               </p>
                             )}
                           </div>

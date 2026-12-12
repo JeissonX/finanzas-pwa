@@ -20,12 +20,12 @@ import type {
   CatalogoItem,
 } from "../types/finance";
 import {
-  formatCOP,
   formatDateSpanish,
   isDateInCurrentCycle,
   getCycleLabel,
   haptic,
 } from "../utils/format";
+import { usePrivacy } from "../context/PrivacyContext";
 import { exportTransactionsToCSV } from "../utils/exportCsv";
 import { toBogotaDateStr } from "../utils/periodFilter";
 import EditTransactionModal from "./EditTransactionModal";
@@ -52,6 +52,7 @@ export default function TransactionsView({
   onUpdateTransaction,
   catalogo,
 }: TransactionsViewProps) {
+  const { maskCOP } = usePrivacy();
   const [editingTx, setEditingTx] = useState<Transaccion | null>(null);
   const handleRegister = () => {
     haptic();
@@ -324,7 +325,7 @@ export default function TransactionsView({
   };
 
   return (
-    <div className="flex flex-col gap-3 px-4 pb-4 pt-3 animate-fade-in max-w-lg mx-auto w-full">
+    <div className="flex flex-col gap-3 px-4 pb-28 pt-3 animate-fade-in max-w-lg mx-auto w-full">
       {/* Notificación de feedback */}
       {feedbackMsg && (
         <div className="p-3 rounded-xl bg-emerald-50 border border-emerald-200 text-emerald-900 dark:bg-emerald-950/60 dark:border-emerald-800 dark:text-emerald-200 text-xs font-semibold flex items-center gap-2 shadow-sm animate-slide-up">
@@ -395,7 +396,7 @@ export default function TransactionsView({
               Gastos Filtrados
             </span>
             <span className="text-base font-black text-rose-600 dark:text-rose-400 font-mono">
-              {formatCOP(stats.gastos)}
+              {maskCOP(stats.gastos)}
             </span>
           </div>
 
@@ -404,16 +405,16 @@ export default function TransactionsView({
               Ingresos Filtrados
             </span>
             <span className="text-base font-black text-emerald-600 dark:text-emerald-400 font-mono">
-              {formatCOP(stats.ingresos)}
+              {maskCOP(stats.ingresos)}
             </span>
           </div>
         </div>
 
-        {/* Botón principal: + REGISTRAR MOVIMIENTO */}
+        {/* Botón principal (solo desktop/tablet; en móvil se usa el FAB '+' global) */}
         <button
           type="button"
           onClick={handleRegister}
-          className="w-full py-3 px-4 rounded-xl bg-slate-900 hover:bg-slate-800 text-white dark:bg-slate-100 dark:hover:bg-white dark:text-slate-900 font-bold text-xs uppercase tracking-wider shadow-md hover:shadow-lg active:scale-[0.98] transition-all flex items-center justify-center gap-2 cursor-pointer"
+          className="hidden sm:flex w-full py-3 px-4 rounded-xl bg-slate-900 hover:bg-slate-800 text-white dark:bg-slate-100 dark:hover:bg-white dark:text-slate-900 font-bold text-xs uppercase tracking-wider shadow-md hover:shadow-lg active:scale-[0.98] transition-all items-center justify-center gap-2 cursor-pointer"
         >
           <PlusCircle size={16} />
           <span>+ REGISTRAR MOVIMIENTO</span>
@@ -618,13 +619,13 @@ export default function TransactionsView({
           </span>
           <span>·</span>
           <span>
-            Gastos: <strong className="text-rose-600 dark:text-rose-400 font-mono font-bold">{formatCOP(stats.gastos)}</strong>
+            Gastos: <strong className="text-rose-600 dark:text-rose-400 font-mono font-bold">{maskCOP(stats.gastos)}</strong>
           </span>
           {stats.ingresos > 0 && (
             <>
               <span>·</span>
               <span>
-                Ingresos: <strong className="text-emerald-600 dark:text-emerald-400 font-mono font-bold">{formatCOP(stats.ingresos)}</strong>
+                Ingresos: <strong className="text-emerald-600 dark:text-emerald-400 font-mono font-bold">{maskCOP(stats.ingresos)}</strong>
               </span>
             </>
           )}
@@ -758,7 +759,7 @@ export default function TransactionsView({
                       className={`text-base font-black font-mono tracking-tight ${amountClass}`}
                     >
                       {prefix}
-                      {formatCOP(tx.monto)}
+                      {maskCOP(tx.monto)}
                     </span>
                   </div>
                 </div>

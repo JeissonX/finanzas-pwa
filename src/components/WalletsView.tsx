@@ -41,6 +41,7 @@ import WalletModal from './WalletModal';
 import CreditCardCycleModal from './CreditCardCycleModal';
 import { supabase } from '../services/supabase';
 import { formatCOP, haptic, getCycleLabel, getBogotaDateParts, formatDisplay, parseAmount } from '../utils/format';
+import { usePrivacy } from '../context/PrivacyContext';
 import { CARTERAS_DEFAULT, CATALOG_GASTOS } from '../data/catalog';
 import type { CarteraInfo, Transaccion, GastoRecurrente, Prestamo } from '../types/finance';
 
@@ -94,7 +95,14 @@ function getDiasTranscurridos(fechaStr: string): string {
   }
 }
 
-export default function WalletsView() {
+export default function WalletsView({
+  focusSection = null,
+  onFocusHandled,
+}: {
+  focusSection?: 'programados' | 'prestamos' | null;
+  onFocusHandled?: () => void;
+} = {}) {
+  const { maskCOP } = usePrivacy();
   const [saldos, setSaldos] = useState<Record<string, number>>(DEFAULT_SALDOS);
   const [carterasDb, setCarterasDb] = useState<CarteraInfo[]>(() =>
     CARTERAS_DEFAULT.map((c, idx) => ({
@@ -221,6 +229,21 @@ export default function WalletsView() {
   useEffect(() => {
     fetchSaldos();
   }, []);
+
+  // Enfoque desde Inicio / Más: expande y desplaza a la sección pedida
+  useEffect(() => {
+    if (!focusSection) return;
+    if (focusSection === 'programados') setIsRecurrentesCollapsed(false);
+    if (focusSection === 'prestamos') setIsPrestamosCollapsed(false);
+    const timer = setTimeout(() => {
+      document
+        .getElementById(focusSection === 'programados' ? 'seccion-programados' : 'seccion-prestamos')
+        ?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+      onFocusHandled?.();
+    }, 120);
+    return () => clearTimeout(timer);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [focusSection]);
 
   useEffect(() => {
     const handleSaldosUpdated = (e: Event) => {
@@ -714,7 +737,7 @@ export default function WalletsView() {
   const handleDeletePrestamo = async (p: Prestamo) => {
     haptic(50);
     const confirmed = window.confirm(
-      `¿Deseas eliminar el registro del préstamo a "${p.deudor}" por ${formatCOP(p.monto)}?\n\nEsta acción revertirá las transacciones contables vinculadas.`
+      `¿Deseas eliminar el registro del préstamo a "${p.deudor}" por ${maskCOP(p.monto)}?\n\nEsta acción revertirá las transacciones contables vinculadas.`
     );
     if (!confirmed) return;
 
@@ -773,7 +796,7 @@ export default function WalletsView() {
   const selectedMacroCat = CATALOG_GASTOS.find(c => c.nombre === recMacro) || CATALOG_GASTOS[0];
 
   return (
-    <div className="max-w-2xl mx-auto px-4 py-4 space-y-4">
+    <div className="max-w-2xl mx-auto px-4 pt-4 pb-28 space-y-4">
       {/* Encabezado */}
       <div className="rounded-2xl bg-white dark:bg-slate-900/80 border border-slate-200 dark:border-slate-800 p-4 shadow-sm flex items-center justify-between">
         <div className="flex items-center gap-3">
@@ -844,7 +867,7 @@ export default function WalletsView() {
             Activos
           </p>
           <p className="text-sm sm:text-base font-black text-emerald-600 dark:text-emerald-400 mt-1 font-mono">
-            {formatCOP(activos)}
+            {maskCOP(activos)}
           </p>
         </div>
 
@@ -853,7 +876,7 @@ export default function WalletsView() {
             Pasivos
           </p>
           <p className="text-sm sm:text-base font-black text-rose-600 dark:text-rose-400 mt-1 font-mono">
-            {formatCOP(pasivos)}
+            {maskCOP(pasivos)}
           </p>
         </div>
 
@@ -862,13 +885,13 @@ export default function WalletsView() {
             Patrimonio Neto
           </p>
           <p className={`text-sm sm:text-base font-black mt-1 font-mono ${netTotal >= 0 ? 'text-slate-900 dark:text-emerald-400' : 'text-rose-600 dark:text-rose-400'}`}>
-            {formatCOP(netTotal)}
+            {maskCOP(netTotal)}
           </p>
         </div>
       </div>
 
       {/* SECCIÓN: ⚡ Débitos y Gastos Programados */}
-      <div className="rounded-2xl bg-white dark:bg-slate-900/80 border border-slate-200 dark:border-slate-800 shadow-sm overflow-hidden transition-all duration-200">
+      <div id="seccion-programados" className="scroll-mt-16 rounded-2xl bg-white dark:bg-slate-900/80 border border-slate-200 dark:border-slate-800 shadow-sm overflow-hidden transition-all duration-200">
         <div className="p-4 flex items-center justify-between border-b border-slate-100 dark:border-slate-800/80">
           <div
             className="flex items-center gap-2 cursor-pointer select-none"
@@ -1121,7 +1144,7 @@ export default function WalletsView() {
 
                     <div className="flex items-center justify-between sm:justify-end gap-3 pl-10 sm:pl-0">
                       <span className="text-sm font-bold font-mono text-slate-900 dark:text-slate-100">
-                        {formatCOP(r.monto)}
+                        {maskCOP(r.monto)}
                       </span>
 
                       <div className="flex items-center gap-1.5">
@@ -1157,7 +1180,7 @@ export default function WalletsView() {
       </div>
 
       {/* SECCIÓN: 🤝 Préstamos por Cobrar */}
-      <div className="rounded-2xl bg-white dark:bg-slate-900/80 border border-slate-200 dark:border-slate-800 shadow-sm overflow-hidden transition-all duration-200">
+      <div id="seccion-prestamos" className="scroll-mt-16 rounded-2xl bg-white dark:bg-slate-900/80 border border-slate-200 dark:border-slate-800 shadow-sm overflow-hidden transition-all duration-200">
         <div className="p-4 flex items-center justify-between border-b border-slate-100 dark:border-slate-800/80">
           <div
             className="flex items-center gap-2.5 cursor-pointer select-none"
@@ -1182,7 +1205,7 @@ export default function WalletsView() {
               </div>
               <p className="text-[10px] text-slate-500 dark:text-slate-400">
                 {totalPrestamosPendiente > 0 ? (
-                  <>Pendiente: <strong className="font-mono text-slate-700 dark:text-slate-300">{formatCOP(totalPrestamosPendiente)}</strong></>
+                  <>Pendiente: <strong className="font-mono text-slate-700 dark:text-slate-300">{maskCOP(totalPrestamosPendiente)}</strong></>
                 ) : (
                   'Cuentas al día · Sin saldos pendientes'
                 )}
@@ -1254,7 +1277,7 @@ export default function WalletsView() {
 
                     <div className="flex items-center gap-2.5">
                       <span className="text-xs sm:text-sm font-bold font-mono tabular-nums text-slate-900 dark:text-slate-100">
-                        {formatCOP(p.monto)}
+                        {maskCOP(p.monto)}
                       </span>
 
                       <button
@@ -1329,7 +1352,7 @@ export default function WalletsView() {
 
                         <div className="flex items-center gap-2">
                           <span className="font-mono font-bold text-slate-700 dark:text-slate-300">
-                            {formatCOP(p.monto)}
+                            {maskCOP(p.monto)}
                           </span>
                           <button
                             type="button"
@@ -1431,7 +1454,7 @@ export default function WalletsView() {
                   <div className="flex items-center gap-1.5 text-right">
                     <Icon size={14} className={isDebt ? 'text-rose-600 dark:text-rose-400' : 'text-emerald-600 dark:text-emerald-400'} />
                     <span className={`text-sm sm:text-base font-bold tabular-nums font-mono ${isDebt ? 'text-rose-600 dark:text-rose-400' : 'text-slate-900 dark:text-slate-100'}`}>
-                      {formatCOP(wallet.amount)}
+                      {maskCOP(wallet.amount)}
                     </span>
                   </div>
 
@@ -1649,7 +1672,7 @@ export default function WalletsView() {
                           {wallet.nombre}
                         </p>
                         <p className="text-[10px] text-slate-500 dark:text-slate-400 truncate">
-                          {wallet.tipo} · Saldo: <span className="font-mono">{formatCOP(amount)}</span>
+                          {wallet.tipo} · Saldo: <span className="font-mono">{maskCOP(amount)}</span>
                         </p>
                       </div>
                     </div>

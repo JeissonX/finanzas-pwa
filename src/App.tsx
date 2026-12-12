@@ -1,6 +1,9 @@
 import { useState, useCallback, useEffect, useRef, lazy, Suspense } from 'react';
-import { ListOrdered, Wallet, PieChart, TrendingUp } from 'lucide-react';
+import { Home, ListOrdered, Wallet, PieChart, LayoutGrid, Plus } from 'lucide-react';
 import Header from './components/Header';
+import HomeView, { type CarterasFocus } from './components/HomeView';
+import MoreView from './components/MoreView';
+import { PrivacyProvider } from './context/PrivacyContext';
 import AuthGate from './components/AuthGate';
 import QuickRegisterModal from './components/QuickRegisterModal';
 import TransactionsView from './components/TransactionsView';
@@ -18,7 +21,16 @@ import {
 } from './services/api';
 import { supabase } from './services/supabase';
 import { haptic, getPayrollCycleId } from './utils/format';
-import type { TabNavegacion, TipoTransaccion, Transaccion, CatalogoItem, VehiculoGasolina, CarteraInfo } from './types/finance';
+import type {
+  TabNavegacion,
+  TipoTransaccion,
+  Transaccion,
+  CatalogoItem,
+  VehiculoGasolina,
+  CarteraInfo,
+  PresupuestoItem,
+  GastoRecurrente,
+} from './types/finance';
 
 function syncCarterasWithSaldos(
   list: CarteraInfo[],
@@ -52,11 +64,23 @@ interface ToastState {
 }
 
 const NAV_TABS: { key: TabNavegacion; label: string; Icon: typeof ListOrdered }[] = [
+  { key: 'inicio', label: 'Inicio', Icon: Home },
   { key: 'movimientos', label: 'Movimientos', Icon: ListOrdered },
   { key: 'carteras', label: 'Carteras', Icon: Wallet },
   { key: 'presupuestos', label: 'Presupuestos', Icon: PieChart },
-  { key: 'analiticas', label: 'Analíticas', Icon: TrendingUp },
+  { key: 'mas', label: 'Más', Icon: LayoutGrid },
 ];
+
+const VALID_TABS: TabNavegacion[] = ['inicio', 'movimientos', 'carteras', 'presupuestos', 'mas', 'analiticas'];
+
+function readCachedAppData(): any {
+  try {
+    const raw = localStorage.getItem('finanzas_cached_appdata_v4');
+    return raw ? JSON.parse(raw)?.data ?? null : null;
+  } catch {
+    return null;
+  }
+}
 
 function MainDashboard() {
   // ── Global transactions state ──────────────────────────────
@@ -92,6 +116,16 @@ function MainDashboard() {
       /* ignore */
     }
     return [];
+  });
+
+  // ── Presupuestos y gastos recurrentes (para Inicio) ────────
+  const [presupuestos, setPresupuestos] = useState<PresupuestoItem[]>(() => {
+    const d = readCachedAppData();
+    return Array.isArray(d?.presupuestos) ? d.presupuestos : [];
+  });
+  const [gastosRecurrentes, setGastosRecurrentes] = useState<GastoRecurrente[]>(() => {
+    const d = readCachedAppData();
+    return Array.isArray(d?.gastosRecurrentes) ? d.gastosRecurrentes : [];
   });
 
   // ── Theme ──────────────────────────────────────────────────
@@ -261,15 +295,22 @@ function MainDashboard() {
   // ── Navigation (persistencia en F5) ────────────────────────
   const [tab, setTab] = useState<TabNavegacion>(() => {
     try {
-      const stored = localStorage.getItem('finanzas_active_tab') as TabNavegacion;
-      if (stored && ['movimientos', 'carteras', 'presupuestos', 'analiticas'].includes(stored)) {
-        return stored;
-      }
-      return 'movimientos';
+      const urlTab = new URLSearchParams(window.location.search).get('tab') as TabNavegacion | null;
+      if (urlTab && VALID_TABS.includes(urlTab)) return urlTab;
+      const stored = localStorage.getItem('finanzas_active_tab') as TabNavegacion | null;
+      if (stored && VALID_TABS.includes(stored)) return stored;
+      return 'inicio';
     } catch {
-      return 'movimientos';
+      return 'inicio';
     }
   });
+  const [carterasFocus, setCarterasFocus] = useState<CarterasFocus | null>(null);
+
+  const navigateTo = useCallback((next: TabNavegacion, focus?: CarterasFocus) => {
+    setCarterasFocus(next === 'carteras' ? (focus ?? null) : null);
+    setTab(next);
+    window.scrollTo({ top: 0 });
+  }, []);
 
   useEffect(() => {
     try {
@@ -279,8 +320,28 @@ function MainDashboard() {
     }
   }, [tab]);
 
+  // Limpia ?action=/?tab= tras consumirlos (shortcuts de PWA)
+  useEffect(() => {
+    try {
+      const url = new URL(window.location.href);
+      if (url.searchParams.has('action') || url.searchParams.has('tab')) {
+        url.searchParams.delete('action');
+        url.searchParams.delete('tab');
+        window.history.replaceState(null, '', url.pathname + url.search + url.hash);
+      }
+    } catch {
+      /* noop */
+    }
+  }, []);
+
   // ── Modal de registro ──────────────────────────────────────
-  const [isRegisterOpen, setIsRegisterOpen] = useState(false);
+  const [isRegisterOpen, setIsRegisterOpen] = useState(() => {
+    try {
+      return new URLSearchParams(window.location.search).get('action') === 'register';
+    } catch {
+      return false;
+    }
+  });
 
   // ── Toast con Cleanup Seguro de Timer ──────────────────────
   const [toast, setToast] = useState<ToastState | null>(null);
@@ -331,6 +392,12 @@ function MainDashboard() {
         }
         if (data?.carteras) {
           setCarteras(syncCarterasWithSaldos(data.carteras, data.saldos));
+        }
+        if (data?.presupuestos) {
+          setPresupuestos(data.presupuestos);
+        }
+        if (data?.gastosRecurrentes) {
+          setGastosRecurrentes(data.gastosRecurrentes);
         }
       }
     } catch (err) {
@@ -623,9 +690,17 @@ function MainDashboard() {
         transacciones?: Transaccion[];
         carteras?: CarteraInfo[];
         saldos?: Record<string, number>;
+        presupuestos?: PresupuestoItem[];
+        gastosRecurrentes?: GastoRecurrente[];
       }>;
       if (custom.detail?.catalogo) {
         setCatalogo(custom.detail.catalogo);
+      }
+      if (custom.detail?.presupuestos) {
+        setPresupuestos(custom.detail.presupuestos);
+      }
+      if (custom.detail?.gastosRecurrentes) {
+        setGastosRecurrentes(custom.detail.gastosRecurrentes);
       }
       if (custom.detail?.carteras) {
         setCarteras(syncCarterasWithSaldos(custom.detail.carteras, custom.detail.saldos));
@@ -698,7 +773,26 @@ function MainDashboard() {
         />
 
         {/* Main scrollable area con scroll natural en PC y seguro en móvil */}
-        <main className="flex-1 w-full md:overflow-visible overflow-y-auto overscroll-y-contain pb-32 pb-[calc(env(safe-area-inset-bottom)+8rem)]">
+        <main className="flex-1 w-full md:overflow-visible overflow-y-auto overscroll-y-contain pb-[calc(env(safe-area-inset-bottom)+2.5rem)]">
+          {tab === 'inicio' && (
+            <HomeView
+              transacciones={transacciones}
+              carteras={carteras}
+              presupuestos={presupuestos}
+              gastosRecurrentes={gastosRecurrentes}
+              catalogo={catalogo}
+              cicloActivo={getPayrollCycleId()}
+              onNavigate={navigateTo}
+            />
+          )}
+          {tab === 'mas' && (
+            <MoreView
+              transacciones={transacciones}
+              tema={tema}
+              onTemaToggle={toggleTema}
+              onNavigate={navigateTo}
+            />
+          )}
           {tab === 'movimientos' && (
             <TransactionsView
               transacciones={transacciones}
@@ -709,7 +803,9 @@ function MainDashboard() {
               catalogo={catalogo}
             />
           )}
-          {tab === 'carteras' && <WalletsView />}
+          {tab === 'carteras' && (
+            <WalletsView focusSection={carterasFocus} onFocusHandled={() => setCarterasFocus(null)} />
+          )}
           {tab === 'presupuestos' && <BudgetAccordion transacciones={transacciones} />}
           {tab === 'analiticas' && (
             <Suspense
@@ -726,7 +822,19 @@ function MainDashboard() {
           )}
         </main>
 
-        {/* Bottom navigation bar: 4 pestañas */}
+        {/* FAB global: registrar movimiento */}
+        {!isRegisterOpen && (
+          <button
+            type="button"
+            onClick={() => { haptic(); setIsRegisterOpen(true); }}
+            className="fixed right-4 z-40 rounded-full w-14 h-14 bg-blue-600 hover:bg-blue-700 text-white shadow-lg flex items-center justify-center cursor-pointer transition-colors bottom-[calc(4.75rem+env(safe-area-inset-bottom))]"
+            aria-label="Registrar movimiento"
+          >
+            <Plus size={26} strokeWidth={2.5} />
+          </button>
+        )}
+
+        {/* Bottom navigation bar: 5 pestañas */}
         <nav
           className="
             fixed bottom-0 inset-x-0 z-40
@@ -741,15 +849,15 @@ function MainDashboard() {
           aria-label="Navegación principal"
         >
           {NAV_TABS.map(({ key, label, Icon }) => {
-            const active = tab === key;
+            const active = tab === key || (key === 'mas' && tab === 'analiticas');
             return (
               <button
                 key={key}
                 type="button"
-                onClick={() => { haptic(); setTab(key); }}
+                onClick={() => { haptic(); navigateTo(key); }}
                 className={`
                   flex flex-col items-center gap-0.5 px-3 py-1.5 rounded-xl
-                  transition-all duration-150 min-w-[70px] cursor-pointer
+                  transition-all duration-150 flex-1 min-w-0 cursor-pointer
                   ${active
                     ? 'text-slate-900 dark:text-slate-100 font-bold'
                     : 'text-slate-400 dark:text-slate-400 hover:text-slate-700 dark:hover:text-slate-200'}
@@ -772,8 +880,10 @@ function MainDashboard() {
 
 export default function App() {
   return (
-    <AuthGate>
-      <MainDashboard />
-    </AuthGate>
+    <PrivacyProvider>
+      <AuthGate>
+        <MainDashboard />
+      </AuthGate>
+    </PrivacyProvider>
   );
 }

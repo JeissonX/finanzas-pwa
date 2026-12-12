@@ -51,7 +51,7 @@ export interface MacroCategoria {
   subcategorias: Subcategoria[];
 }
 
-export type TabNavegacion = 'movimientos' | 'carteras' | 'presupuestos' | 'analiticas';
+export type TabNavegacion = 'inicio' | 'movimientos' | 'carteras' | 'presupuestos' | 'mas' | 'analiticas';
 
 export interface PresupuestoItem {
   id?: string;

@@ -32,6 +32,7 @@ import {
   parseAmount,
   getBogotaDateParts,
 } from '../utils/format';
+import { usePrivacy } from '../context/PrivacyContext';
 import {
   fetchAppData,
   DEFAULT_APPDATA,
@@ -160,6 +161,7 @@ function getMacroIcon(macro: string): string {
 }
 
 export default function AnalyticsView({ transacciones: propTransacciones = [] }: { transacciones?: Transaccion[] }) {
+  const { maskCOP } = usePrivacy();
   const [appData, setAppData] = useState<AppData>(DEFAULT_APPDATA);
 
   // ── Selector de Periodo ─────────────────────────────────────
@@ -591,7 +593,7 @@ export default function AnalyticsView({ transacciones: propTransacciones = [] }:
 
     const costoPromedioKm =
       tramosCompletados > 0 && sumaTotalKm > 0 && sumaTotalMonto > 0
-        ? `${formatCOP(Math.round(sumaTotalMonto / sumaTotalKm))}/km`
+        ? `${maskCOP(Math.round(sumaTotalMonto / sumaTotalKm))}/km`
         : '—';
 
     // Gasto del periodo seleccionado (filtrado por [desde, hasta] en hora Bogotá)
@@ -624,7 +626,7 @@ export default function AnalyticsView({ transacciones: propTransacciones = [] }:
       ultimoOdometro,
       totalTanqueadas: list.length,
     };
-  }, [appData.tanqueadas, vehiculoGasolina, periodRange]);
+  }, [appData.tanqueadas, vehiculoGasolina, periodRange, maskCOP]);
 
   // Handlers para tanqueadas
   const handleOpenNewTanqueada = () => {
@@ -736,7 +738,7 @@ export default function AnalyticsView({ transacciones: propTransacciones = [] }:
   const handleDeleteTanqueada = async (t: Tanqueada) => {
     haptic(50);
     const confirmed = window.confirm(
-      `¿Deseas eliminar la tanqueada de ${formatCOP(t.monto)} del ${new Date(t.fecha).toLocaleDateString('es-CO')}?`
+      `¿Deseas eliminar la tanqueada de ${maskCOP(t.monto)} del ${new Date(t.fecha).toLocaleDateString('es-CO')}?`
     );
     if (!confirmed) return;
 
@@ -753,7 +755,7 @@ export default function AnalyticsView({ transacciones: propTransacciones = [] }:
   const formatPatrimonioAxis = (v: number) => `$${(v / 1_000_000).toFixed(1)}M`;
 
   return (
-    <div className="flex flex-col gap-4 px-4 pb-8 pt-3 animate-fade-in max-w-lg mx-auto w-full">
+    <div className="flex flex-col gap-4 px-4 pb-28 pt-3 animate-fade-in max-w-lg mx-auto w-full">
 
       {/* ═════════════════════════════════════════════════════════════ */}
       {/* ── BLOQUE 1: PULSO DEL CICLO Y DISTRIBUCIÓN POR MACRO ──────── */}
@@ -777,8 +779,8 @@ export default function AnalyticsView({ transacciones: propTransacciones = [] }:
                 </span>
                 <p className={`text-2xl sm:text-3xl font-black tracking-tight font-mono tabular-nums ${(periodFilter.preset === 'CICLO_ACTUAL' ? balanceDisponible : (gastosPeriodo > 0 ? 1 : 0)) > 0 ? 'text-emerald-600 dark:text-emerald-400' : 'text-rose-600 dark:text-rose-400'}`}>
                   {periodFilter.preset === 'CICLO_ACTUAL'
-                    ? formatCOP(ritmoDiario)
-                    : formatCOP(periodRange.dias > 0 ? Math.round(gastosPeriodo / periodRange.dias) : 0)}
+                    ? maskCOP(ritmoDiario)
+                    : maskCOP(periodRange.dias > 0 ? Math.round(gastosPeriodo / periodRange.dias) : 0)}
                   <span className="text-xs font-semibold text-slate-500 dark:text-slate-400 font-sans ml-1">/día</span>
                 </p>
               </div>
@@ -802,7 +804,7 @@ export default function AnalyticsView({ transacciones: propTransacciones = [] }:
                 Ingresos
               </span>
               <span className="text-xs sm:text-sm font-black text-emerald-600 dark:text-emerald-400 font-mono block tabular-nums">
-                {formatCOP(ingresosPeriodo)}
+                {maskCOP(ingresosPeriodo)}
               </span>
             </div>
 
@@ -811,7 +813,7 @@ export default function AnalyticsView({ transacciones: propTransacciones = [] }:
                 Gastos
               </span>
               <span className="text-xs sm:text-sm font-black text-rose-600 dark:text-rose-400 font-mono block tabular-nums">
-                {formatCOP(gastosPeriodo)}
+                {maskCOP(gastosPeriodo)}
               </span>
             </div>
 
@@ -820,7 +822,7 @@ export default function AnalyticsView({ transacciones: propTransacciones = [] }:
                 {periodFilter.preset === 'CICLO_ACTUAL' ? 'Disponible' : 'Balance'}
               </span>
               <span className={`text-xs sm:text-sm font-black font-mono block tabular-nums ${(periodFilter.preset === 'CICLO_ACTUAL' ? balanceDisponible : balancePeriodo) >= 0 ? 'text-slate-900 dark:text-slate-100' : 'text-rose-600 dark:text-rose-400'}`}>
-                {formatCOP(periodFilter.preset === 'CICLO_ACTUAL' ? balanceDisponible : balancePeriodo)}
+                {maskCOP(periodFilter.preset === 'CICLO_ACTUAL' ? balanceDisponible : balancePeriodo)}
               </span>
             </div>
 
@@ -852,7 +854,7 @@ export default function AnalyticsView({ transacciones: propTransacciones = [] }:
               </div>
             </div>
             <span className="text-xs font-bold text-slate-900 dark:text-slate-100 font-mono">
-              {formatCOP(macrosPeriodo.totalGastado)}
+              {maskCOP(macrosPeriodo.totalGastado)}
             </span>
           </div>
 
@@ -882,7 +884,7 @@ export default function AnalyticsView({ transacciones: propTransacciones = [] }:
                         <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-2.5 text-xs shadow-lg font-sans">
                           <p className="font-bold text-slate-900 dark:text-slate-100 mb-0.5">{item.name}</p>
                           <p className="text-indigo-600 dark:text-indigo-400 font-mono font-bold">
-                            {formatCOP(item.value as number)}
+                            {maskCOP(item.value as number)}
                           </p>
                         </div>
                       );
@@ -924,7 +926,7 @@ export default function AnalyticsView({ transacciones: propTransacciones = [] }:
                         </div>
                         <div className="flex items-center gap-2 flex-shrink-0">
                           <span className="font-bold text-slate-900 dark:text-slate-100 font-mono">
-                            {formatCOP(m.gastado)}
+                            {maskCOP(m.gastado)}
                           </span>
                           <span className={`text-[10px] transition-transform ${isOpen ? 'rotate-180' : ''} text-slate-400`}>▼</span>
                         </div>
@@ -951,7 +953,7 @@ export default function AnalyticsView({ transacciones: propTransacciones = [] }:
                                 </span>
                               </div>
                               <div className="flex items-center gap-1.5 flex-shrink-0">
-                                <span className="font-mono font-bold text-slate-800 dark:text-slate-200">{formatCOP(sub.monto)}</span>
+                                <span className="font-mono font-bold text-slate-800 dark:text-slate-200">{maskCOP(sub.monto)}</span>
                                 <span className="text-[9px] text-slate-400 font-mono">{pctSub.toFixed(0)}%</span>
                               </div>
                             </div>
@@ -1062,7 +1064,7 @@ export default function AnalyticsView({ transacciones: propTransacciones = [] }:
               Gasto En Periodo
             </span>
             <span className="text-xs sm:text-sm font-black text-rose-600 dark:text-rose-400 font-mono block">
-              {formatCOP(datosGasolina.gastoCicloCOP)}
+              {maskCOP(datosGasolina.gastoCicloCOP)}
             </span>
             <span className="text-[9px] text-slate-400 dark:text-slate-500 block mt-0.5">
               {datosGasolina.galonesCiclo > 0 ? `${datosGasolina.galonesCiclo.toFixed(2)} gal · En periodo` : 'Sin cargas en periodo'}
@@ -1152,7 +1154,7 @@ export default function AnalyticsView({ transacciones: propTransacciones = [] }:
                         )}
                         <span>·</span>
                         <span>{t.galones != null ? `${t.galones} gal` : '—'}</span>
-                        {t.precio_galon ? <span>· {formatCOP(t.precio_galon)}/gal</span> : null}
+                        {t.precio_galon ? <span>· {maskCOP(t.precio_galon)}/gal</span> : null}
                       </div>
 
                       {t.nota && (
@@ -1165,7 +1167,7 @@ export default function AnalyticsView({ transacciones: propTransacciones = [] }:
                     <div className="flex items-center gap-2 flex-shrink-0">
                       <div className="text-right">
                         <span className="font-mono font-bold text-slate-900 dark:text-slate-100 block">
-                          {formatCOP(t.monto)}
+                          {maskCOP(t.monto)}
                         </span>
                         {tramo?.kmPorGalon ? (
                           <>
@@ -1174,7 +1176,7 @@ export default function AnalyticsView({ transacciones: propTransacciones = [] }:
                             </span>
                             {tramo.costoPorKm ? (
                               <span className="text-[9px] text-slate-400 dark:text-slate-500 font-mono block">
-                                {formatCOP(tramo.costoPorKm)}/km
+                                {maskCOP(tramo.costoPorKm)}/km
                               </span>
                             ) : null}
                           </>
@@ -1236,7 +1238,7 @@ export default function AnalyticsView({ transacciones: propTransacciones = [] }:
                 Patrimonio Neto
               </span>
               <span className={`text-base sm:text-lg font-black font-mono tabular-nums ${patrimonioNetoReal >= 0 ? 'text-blue-600 dark:text-blue-400' : 'text-rose-600 dark:text-rose-400'}`}>
-                {formatCOP(patrimonioNetoReal)}
+                {maskCOP(patrimonioNetoReal)}
               </span>
             </div>
           </div>
@@ -1252,7 +1254,7 @@ export default function AnalyticsView({ transacciones: propTransacciones = [] }:
                 <span className="text-xs">💰</span>
               </div>
               <p className="text-sm font-black text-emerald-600 dark:text-emerald-400 font-mono tabular-nums mt-1">
-                {formatCOP(activosCarteras)}
+                {maskCOP(activosCarteras)}
               </p>
               <span className="text-[9px] text-emerald-700/80 dark:text-emerald-400/80 mt-0.5">
                 Cuentas y bolsillos activos
@@ -1268,7 +1270,7 @@ export default function AnalyticsView({ transacciones: propTransacciones = [] }:
                 <span className="text-xs">🤝</span>
               </div>
               <p className="text-sm font-black text-indigo-600 dark:text-indigo-400 font-mono tabular-nums mt-1">
-                {formatCOP(prestamosPorCobrar)}
+                {maskCOP(prestamosPorCobrar)}
               </p>
               <span className="text-[9px] text-indigo-700/80 dark:text-indigo-400/80 mt-0.5">
                 {appData.prestamos?.filter(p => p.estado === 'PENDIENTE').length || 0} préstamos pendientes
@@ -1284,7 +1286,7 @@ export default function AnalyticsView({ transacciones: propTransacciones = [] }:
                 <span className="text-xs">💳</span>
               </div>
               <p className="text-sm font-black text-rose-600 dark:text-rose-400 font-mono tabular-nums mt-1">
-                {formatCOP(pasivosDeudas)}
+                {maskCOP(pasivosDeudas)}
               </p>
               <span className="text-[9px] text-rose-700/80 dark:text-rose-400/80 mt-0.5">
                 Mazda + Pasivos activos
@@ -1325,7 +1327,7 @@ export default function AnalyticsView({ transacciones: propTransacciones = [] }:
                       <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-2.5 text-xs shadow-lg">
                         <p className="font-bold text-slate-900 dark:text-slate-100 mb-1">{label}</p>
                         <p className="text-blue-600 dark:text-blue-400 font-mono font-bold">
-                          Patrimonio: {formatCOP(item.value as number)}
+                          Patrimonio: {maskCOP(item.value as number)}
                         </p>
                       </div>
                     );
@@ -1388,7 +1390,7 @@ export default function AnalyticsView({ transacciones: propTransacciones = [] }:
           </div>
 
           <p className="text-[11px] text-slate-600 dark:text-slate-400 font-medium pt-0.5">
-            Reserva actual: <strong className="text-slate-800 dark:text-slate-200 font-mono">{formatCOP(saldoReserva)}</strong> · Costo esencial: <strong className="text-slate-800 dark:text-slate-200 font-mono">{formatCOP(costoFijoMensual)}/mes</strong>
+            Reserva actual: <strong className="text-slate-800 dark:text-slate-200 font-mono">{maskCOP(saldoReserva)}</strong> · Costo esencial: <strong className="text-slate-800 dark:text-slate-200 font-mono">{maskCOP(costoFijoMensual)}/mes</strong>
           </p>
         </div>
       </section>
@@ -1407,7 +1409,7 @@ export default function AnalyticsView({ transacciones: propTransacciones = [] }:
                 Simulador Crédito Mazda 2
               </h2>
               <p className="text-[10px] font-semibold text-slate-500 dark:text-slate-400">
-                Crédito Consumo · Cuota Fija {formatCOP(cuotaRegular)}
+                Crédito Consumo · Cuota Fija {maskCOP(cuotaRegular)}
               </p>
             </div>
           </div>
@@ -1431,7 +1433,7 @@ export default function AnalyticsView({ transacciones: propTransacciones = [] }:
               Deuda Viva Actual
             </span>
             <span className="text-xl font-black text-slate-900 dark:text-slate-100 font-mono tabular-nums">
-              {formatCOP(deudaViva)}
+              {maskCOP(deudaViva)}
             </span>
             {deudaViva === 0 && (
               <span className="text-[10px] font-medium text-emerald-600 dark:text-emerald-400 block mt-0.5">
@@ -1459,7 +1461,7 @@ export default function AnalyticsView({ transacciones: propTransacciones = [] }:
                 {(i_mes * 100).toFixed(3)}% <span className="text-xs font-semibold text-rose-800 dark:text-rose-300">mes</span>
               </p>
               <p className="text-[11px] font-bold text-rose-600 dark:text-rose-400 mt-0.5 font-mono">
-                {formatCOP(interesMesBanco)}/mes
+                {maskCOP(interesMesBanco)}/mes
               </p>
             </div>
           </div>
@@ -1476,10 +1478,10 @@ export default function AnalyticsView({ transacciones: propTransacciones = [] }:
             </div>
             <div className="mt-1">
               <p className="text-base font-black text-blue-600 dark:text-blue-400 font-mono">
-                {formatCOP(abonoCapitalCuota)}
+                {maskCOP(abonoCapitalCuota)}
               </p>
               <p className="text-[10px] font-medium text-blue-700 dark:text-blue-300 mt-0.5">
-                de cuota {formatCOP(cuotaRegular)}
+                de cuota {maskCOP(cuotaRegular)}
               </p>
             </div>
           </div>
@@ -1581,7 +1583,7 @@ export default function AnalyticsView({ transacciones: propTransacciones = [] }:
                     Ahorro total en intereses:
                   </span>
                   <span className="text-sm font-black text-rose-600 dark:text-rose-400 font-mono">
-                    +{formatCOP(interesTotalAhorrado)}
+                    +{maskCOP(interesTotalAhorrado)}
                   </span>
                 </div>
               </>
@@ -1592,7 +1594,7 @@ export default function AnalyticsView({ transacciones: propTransacciones = [] }:
                     Nueva cuota mensual estimada:
                   </span>
                   <span className="text-sm font-black text-emerald-600 dark:text-emerald-400 font-mono">
-                    {formatCOP(nuevaCuotaEstimada)}
+                    {maskCOP(nuevaCuotaEstimada)}
                   </span>
                 </div>
                 <div className="flex items-center justify-between">
@@ -1600,7 +1602,7 @@ export default function AnalyticsView({ transacciones: propTransacciones = [] }:
                     Alivio mensual en flujo de caja:
                   </span>
                   <span className="text-xs font-black text-blue-600 dark:text-blue-400 font-mono">
-                    -{formatCOP(reduccionCuotaMensual)}/mes
+                    -{maskCOP(reduccionCuotaMensual)}/mes
                   </span>
                 </div>
               </>
@@ -1611,7 +1613,7 @@ export default function AnalyticsView({ transacciones: propTransacciones = [] }:
           {(baseRun.residualBalance > 0 || extraRun.residualBalance > 0) && (
             <div className="p-3 rounded-xl bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800 text-amber-800 dark:text-amber-300 text-xs font-semibold flex items-center gap-2">
               <span>
-                Atención: La proyección alcanzó el límite máximo de 360 meses con un saldo residual de {formatCOP(Math.max(baseRun.residualBalance, extraRun.residualBalance))}. La cuota actual no amortiza la totalidad del capital en el plazo proyectado.
+                Atención: La proyección alcanzó el límite máximo de 360 meses con un saldo residual de {maskCOP(Math.max(baseRun.residualBalance, extraRun.residualBalance))}. La cuota actual no amortiza la totalidad del capital en el plazo proyectado.
               </span>
             </div>
           )}
