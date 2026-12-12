@@ -1,5 +1,5 @@
 import { useState, useCallback, useEffect, useMemo } from "react";
-import { ChevronDown, X, Wallet, CreditCard, AlertTriangle } from "lucide-react";
+import { ChevronDown, X, Wallet, CreditCard, AlertTriangle, Calendar } from "lucide-react";
 import type {
   TipoTransaccion,
   CarteraInfo,
@@ -16,6 +16,11 @@ import {
   PAYMENT_RULES,
 } from "../data/catalog";
 import { formatDisplay, parseAmount, formatCOP, haptic } from "../utils/format";
+import {
+  getTodayBogotaStr,
+  buildBogotaIsoFromDateStr,
+  computeCycleForDateStr,
+} from "../utils/periodFilter";
 
 interface QuickRegisterProps {
   onSave: (payload: {
@@ -32,6 +37,8 @@ interface QuickRegisterProps {
     sub?: string;
     comentario?: string;
     detalle?: string;
+    fecha?: string;
+    ciclo?: string;
     tanqueada?: {
       vehiculo: VehiculoGasolina;
       kilometraje?: number | null;
@@ -455,6 +462,28 @@ export default function QuickRegister({
     "Crédito Mazda 2 (Lulo)",
   );
   const [comentario, setComentario] = useState("");
+  const [todayBogota, setTodayBogota] = useState<string>(() => getTodayBogotaStr());
+  const [fecha, setFecha] = useState<string>(() => getTodayBogotaStr());
+  const [fechaError, setFechaError] = useState<string | null>(null);
+
+  useEffect(() => {
+    const syncToday = () => {
+      const nextToday = getTodayBogotaStr();
+      setTodayBogota((prevToday) => {
+        if (nextToday !== prevToday) {
+          setFecha((prevFecha) => (prevFecha === prevToday ? nextToday : prevFecha));
+          return nextToday;
+        }
+        return prevToday;
+      });
+    };
+    window.addEventListener("focus", syncToday);
+    document.addEventListener("visibilitychange", syncToday);
+    return () => {
+      window.removeEventListener("focus", syncToday);
+      document.removeEventListener("visibilitychange", syncToday);
+    };
+  }, []);
 
   // Estado para captura opcional de tanqueada de gasolina
   const [gasolinaVehiculoOverride, setGasolinaVehiculoOverride] = useState<VehiculoGasolina | null>(null);
@@ -1090,9 +1119,20 @@ export default function QuickRegister({
 
   const handleSave = async () => {
     if (amount <= 0) return;
+    const currentToday = getTodayBogotaStr();
+    if (currentToday !== todayBogota) {
+      setTodayBogota(currentToday);
+    }
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(fecha) || fecha > currentToday) {
+      setFechaError("No se permiten fechas futuras");
+      return;
+    }
+    setFechaError(null);
     haptic(50);
     const trimmedComentario = comentario.trim();
     const txId = crypto.randomUUID();
+    const txFechaIso = buildBogotaIsoFromDateStr(fecha);
+    const txCiclo = computeCycleForDateStr(fecha);
 
     const cleanGalones = gasolinaGalones
       ? parseFloat(gasolinaGalones.replace(",", "."))
@@ -1138,10 +1178,14 @@ export default function QuickRegister({
       // Comentario (ambas variantes)
       detalle: trimmedComentario,
       comentario: trimmedComentario,
+      fecha: txFechaIso,
+      ciclo: txCiclo,
       tanqueada: tanqueadaPayload,
     });
     setDisplay("0");
     setComentario("");
+    setFecha(currentToday);
+    setFechaError(null);
     setGasolinaKm("");
     setGasolinaGalones("");
     setGasolinaEstacion("");
@@ -1557,6 +1601,58 @@ export default function QuickRegister({
           </div>
         </section>
       )}
+
+      {/* Fecha (calendario nativo sin botones rápidos ni futuro) */}
+      {(() => {
+        const todayCycle = computeCycleForDateStr(todayBogota);
+        const isValidDate = /^\d{4}-\d{2}-\d{2}$/.test(fecha);
+        const selectedCycle = isValidDate ? computeCycleForDateStr(fecha) : todayCycle;
+        const isDifferentCycle = isValidDate && selectedCycle !== todayCycle;
+        return (
+          <section>
+            <div className="flex items-center justify-between gap-3 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 px-4 py-2.5 shadow-sm">
+              <label
+                htmlFor="quick-register-fecha"
+                className="text-[11px] font-bold text-slate-600 dark:text-slate-400 uppercase tracking-wider flex items-center gap-1.5 flex-shrink-0"
+              >
+                <Calendar size={14} className="text-slate-400 dark:text-slate-500" aria-hidden="true" />
+                <span>Fecha</span>
+              </label>
+              <input
+                id="quick-register-fecha"
+                type="date"
+                value={fecha}
+                max={todayBogota}
+                onChange={(e) => {
+                  const val = e.target.value;
+                  const currentToday = getTodayBogotaStr();
+                  if (currentToday !== todayBogota) setTodayBogota(currentToday);
+                  setFecha(val);
+                  if (!/^\d{4}-\d{2}-\d{2}$/.test(val) || val > currentToday) {
+                    setFechaError("No se permiten fechas futuras");
+                  } else {
+                    setFechaError(null);
+                  }
+                }}
+                className="bg-transparent text-xs sm:text-sm font-semibold text-slate-900 dark:text-slate-100 font-mono tabular-nums focus:outline-none cursor-pointer text-right min-w-0"
+              />
+            </div>
+            {fechaError && (
+              <p
+                className="mt-1.5 px-3 py-1.5 rounded-xl bg-rose-50 dark:bg-rose-950/40 border border-rose-200 dark:border-rose-900 text-[11px] font-semibold text-rose-700 dark:text-rose-300"
+                role="alert"
+              >
+                {fechaError}
+              </p>
+            )}
+            {!fechaError && isDifferentCycle && (
+              <p className="mt-1.5 inline-flex items-center px-2.5 py-1 rounded-xl bg-indigo-50 dark:bg-indigo-950/40 border border-indigo-200/80 dark:border-indigo-800/70 text-[11px] font-semibold text-indigo-700 dark:text-indigo-300">
+                Imputa al ciclo {selectedCycle} · Corte 25
+              </p>
+            )}
+          </section>
+        );
+      })()}
 
       {/* Comment */}
       <section>

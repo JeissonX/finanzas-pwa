@@ -164,6 +164,9 @@ function applyOptimisticTransaction(tx: Transaccion): AppData {
   } else {
     updatedList = [tx, ...txList];
   }
+  updatedList.sort(
+    (a, b) => new Date(b.fecha).getTime() - new Date(a.fecha).getTime(),
+  );
   saveTransacciones(updatedList);
 
   let current: AppData = { ...DEFAULT_APPDATA };
@@ -198,6 +201,7 @@ function applyOptimisticTransaction(tx: Transaccion): AppData {
   const macroNombre = tx.categoria || tx.macro || "";
   const cuentaNombre = tx.cuenta || tx.cuentaOrigen || "";
   const cuentaDestino = tx.cuentaDestino || "";
+  const inCurrentCycle = isDateInCurrentCycle(tx.fecha);
 
   if (tx.tipo === "GASTO") {
     if (cuentaNombre) {
@@ -206,20 +210,24 @@ function applyOptimisticTransaction(tx: Transaccion): AppData {
     if (cuentaDestino) {
       saldos[cuentaDestino] = (saldos[cuentaDestino] ?? 0) + monto;
     }
-    if (subcatNombre) {
-      gastadoPorSubcat[subcatNombre] =
-        (gastadoPorSubcat[subcatNombre] ?? 0) + monto;
+    if (inCurrentCycle) {
+      if (subcatNombre) {
+        gastadoPorSubcat[subcatNombre] =
+          (gastadoPorSubcat[subcatNombre] ?? 0) + monto;
+      }
+      if (macroNombre) {
+        gastadoPorMacro[macroNombre] =
+          (gastadoPorMacro[macroNombre] ?? 0) + monto;
+      }
+      kpis.gastos = (kpis.gastos ?? 0) + monto;
     }
-    if (macroNombre) {
-      gastadoPorMacro[macroNombre] =
-        (gastadoPorMacro[macroNombre] ?? 0) + monto;
-    }
-    kpis.gastos = (kpis.gastos ?? 0) + monto;
   } else if (tx.tipo === "INGRESO") {
     if (cuentaNombre) {
       saldos[cuentaNombre] = (saldos[cuentaNombre] ?? 0) + monto;
     }
-    kpis.ingresos = (kpis.ingresos ?? 0) + monto;
+    if (inCurrentCycle) {
+      kpis.ingresos = (kpis.ingresos ?? 0) + monto;
+    }
   } else if (tx.tipo === "TRANSFERENCIA") {
     if (cuentaNombre) {
       saldos[cuentaNombre] = (saldos[cuentaNombre] ?? 0) - monto;
@@ -247,6 +255,7 @@ function applyOptimisticTransaction(tx: Transaccion): AppData {
     gastadoPorSubcat,
     gastadoPorMacro,
     kpis,
+    transacciones: updatedList,
     timestamp: Date.now(),
     fromCache: true,
   };
@@ -352,7 +361,7 @@ async function insertRemote(
   const cuentaPrincipal = tx.cuenta || cuentaDestino || cuentaOrigen || "";
 
   const txDate = tx.fecha || new Date().toISOString();
-  const canonicalCycle = getPayrollCycleId(txDate);
+  const canonicalCycle = tx.ciclo || getPayrollCycleId(txDate);
   const cleanMonto = Math.max(1, Math.trunc(Math.round(Number(tx.monto) || 0)));
   const macroValue = (
     tx.macroCategoria ||
@@ -624,10 +633,14 @@ export async function saveTransaction(tx: Transaccion): Promise<void> {
   cuentaDestino =
     cuentaDestino && cuentaDestino.trim() !== "" ? cuentaDestino.trim() : null;
   const cleanMonto = Math.max(1, Math.trunc(Math.round(Number(tx.monto) || 0)));
+  const txDate = tx.fecha || new Date().toISOString();
+  const txCiclo = tx.ciclo || getPayrollCycleId(txDate);
 
   const fullTx: Transaccion = {
     ...tx,
     user_id: currentUserId,
+    fecha: txDate,
+    ciclo: txCiclo,
     monto: cleanMonto,
     cuentaOrigen: cuentaOrigen ?? undefined,
     cuentaDestino: cuentaDestino ?? undefined,
@@ -1143,6 +1156,10 @@ function formatUpdatePayload(
   if (updatedData.tipo) payload.tipo = updatedData.tipo;
   if (updatedData.fecha) {
     payload.fecha = updatedData.fecha;
+  }
+  if (updatedData.ciclo) {
+    payload.ciclo = updatedData.ciclo;
+  } else if (updatedData.fecha) {
     payload.ciclo = getPayrollCycleId(updatedData.fecha);
   }
 
@@ -1157,20 +1174,48 @@ export async function updateTransaction(
 
   // Actualización optimista local en memoria
   const list = getTransacciones();
-  const updatedList = list.map((t) => {
-    if (String(t.id) === strId) {
-      return {
-        ...t,
-        ...updatedData,
-        monto:
-          updatedData.monto !== undefined
-            ? Math.max(1, Math.round(sanitizeAmount(updatedData.monto)))
-            : t.monto,
-      };
-    }
-    return t;
-  });
+  const updatedList = list
+    .map((t) => {
+      if (String(t.id) === strId) {
+        const nextFecha = updatedData.fecha ?? t.fecha;
+        const nextCiclo =
+          updatedData.ciclo ??
+          (updatedData.fecha ? getPayrollCycleId(updatedData.fecha) : t.ciclo);
+        return {
+          ...t,
+          ...updatedData,
+          fecha: nextFecha,
+          ciclo: nextCiclo,
+          monto:
+            updatedData.monto !== undefined
+              ? Math.max(1, Math.round(sanitizeAmount(updatedData.monto)))
+              : t.monto,
+        };
+      }
+      return t;
+    })
+    .sort((a, b) => new Date(b.fecha).getTime() - new Date(a.fecha).getTime());
   saveTransacciones(updatedList);
+
+  try {
+    const raw = localStorage.getItem(APPDATA_CACHE_KEY);
+    if (raw) {
+      const parsed = JSON.parse(raw) as { timestamp: number; data: AppData };
+      if (parsed?.data) {
+        const nextAppData: AppData = {
+          ...parsed.data,
+          transacciones: updatedList,
+          timestamp: Date.now(),
+        };
+        localStorage.setItem(
+          APPDATA_CACHE_KEY,
+          JSON.stringify({ timestamp: nextAppData.timestamp, data: nextAppData }),
+        );
+      }
+    }
+  } catch {
+    /* ignore */
+  }
 
   // Ejecución serializada con la cola bajo lock
   const res = await runOnlineMutation("update", strId, updatedData);
@@ -1774,6 +1819,7 @@ export async function fetchAppData(forceRefresh = false): Promise<AppData> {
       detalle: row.detalle || "",
       comentario: row.detalle || "",
       fecha: row.fecha || row.created_at || new Date().toISOString(),
+      ciclo: row.ciclo || undefined,
       sincronizado: true,
     }));
 

@@ -13,7 +13,84 @@ export interface PeriodFilter {
 export function toBogotaDateStr(isoOrDate: string | Date): string {
   const d = typeof isoOrDate === 'string' ? new Date(isoOrDate) : isoOrDate;
   if (isNaN(d.getTime())) return '';
-  return new Intl.DateTimeFormat('en-CA', { timeZone: 'America/Bogota' }).format(d);
+  return new Intl.DateTimeFormat('en-CA', {
+    timeZone: 'America/Bogota',
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+  }).format(d);
+}
+
+/** Retorna la fecha calendario actual en America/Bogota en formato YYYY-MM-DD. */
+export function getTodayBogotaStr(): string {
+  return new Intl.DateTimeFormat('en-CA', {
+    timeZone: 'America/Bogota',
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+  }).format(new Date());
+}
+
+/**
+ * Construye un timestamp ISO en hora Colombia (America/Bogota) a partir de YYYY-MM-DD.
+ * En creación nueva conserva el instante actual si la fecha es hoy, o fija mediodía (-05:00) si es pasada.
+ * En edición conserva originalIso si la fecha calendario no cambió, o preserva la hora local Bogotá original.
+ */
+export function buildBogotaIsoFromDateStr(dateStr: string, originalIso?: string): string {
+  const todayStr = getTodayBogotaStr();
+  const safeDateStr = /^\d{4}-\d{2}-\d{2}$/.test(dateStr) ? dateStr : todayStr;
+
+  if (originalIso) {
+    const originalDateStr = toBogotaDateStr(originalIso);
+    if (originalDateStr && safeDateStr === originalDateStr) {
+      return originalIso;
+    }
+
+    const origDate = new Date(originalIso);
+    let horaBogota = '12:00:00';
+    if (!isNaN(origDate.getTime())) {
+      const rawTime = new Intl.DateTimeFormat('en-GB', {
+        timeZone: 'America/Bogota',
+        hour: '2-digit',
+        minute: '2-digit',
+        second: '2-digit',
+        hour12: false,
+      }).format(origDate);
+      const normalizedTime = rawTime.replace(/^24:/, '00:');
+      if (/^\d{2}:\d{2}:\d{2}$/.test(normalizedTime)) {
+        horaBogota = normalizedTime;
+      }
+    }
+    return `${safeDateStr}T${horaBogota}-05:00`;
+  }
+
+  if (safeDateStr === todayStr) {
+    return new Date().toISOString();
+  }
+
+  return `${safeDateStr}T12:00:00-05:00`;
+}
+
+/**
+ * Calcula el ciclo Corte 25 ('YYYY-MM') directamente desde YYYY-MM-DD sin pasar por Date UTC.
+ */
+export function computeCycleForDateStr(dateStr: string): string {
+  const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(dateStr.trim());
+  const effectiveStr = match ? dateStr.trim() : getTodayBogotaStr();
+  const [year, month, day] = effectiveStr.split('-').map(Number);
+
+  let cycleYear = year;
+  let cycleMonth = month;
+
+  if (day < 25) {
+    cycleMonth = month - 1;
+    if (cycleMonth < 1) {
+      cycleMonth = 12;
+      cycleYear = year - 1;
+    }
+  }
+
+  return `${cycleYear}-${String(cycleMonth).padStart(2, '0')}`;
 }
 
 /**

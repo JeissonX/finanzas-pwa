@@ -21,6 +21,8 @@ interface QuickRegisterModalProps {
     sub?: string;
     comentario?: string;
     detalle?: string;
+    fecha?: string;
+    ciclo?: string;
     tanqueada?: {
       vehiculo: VehiculoGasolina;
       kilometraje?: number | null;

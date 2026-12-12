@@ -17,6 +17,7 @@ export interface Transaccion {
   detalle?: string;
   comentario?: string;
   fecha: string; // ISO 8601
+  ciclo?: string;
   sincronizado?: boolean;
 }
 

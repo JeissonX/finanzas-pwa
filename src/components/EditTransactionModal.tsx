@@ -11,6 +11,7 @@ import {
   Tag,
   DollarSign,
   FileText,
+  Calendar,
 } from "lucide-react";
 import type {
   Transaccion,
@@ -27,6 +28,12 @@ import {
   PAYMENT_RULES,
 } from "../data/catalog";
 import { formatCOP, haptic } from "../utils/format";
+import {
+  toBogotaDateStr,
+  getTodayBogotaStr,
+  buildBogotaIsoFromDateStr,
+  computeCycleForDateStr,
+} from "../utils/periodFilter";
 
 interface EditTransactionModalProps {
   isOpen: boolean;
@@ -88,6 +95,9 @@ export default function EditTransactionModal({
   const [cuenta, setCuenta] = useState<string>("");
   const [cuentaDestino, setCuentaDestino] = useState<string>("");
   const [comentario, setComentario] = useState<string>("");
+  const [todayBogota, setTodayBogota] = useState<string>(() => getTodayBogotaStr());
+  const [fecha, setFecha] = useState<string>(() => getTodayBogotaStr());
+  const [fechaError, setFechaError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
 
   // Catálogo dinámico unificado con fallback a caché local
@@ -178,6 +188,10 @@ export default function EditTransactionModal({
       setCuenta(transaccion.cuenta || transaccion.cuentaOrigen || "");
       setCuentaDestino(transaccion.cuentaDestino || "");
       setComentario(transaccion.comentario || transaccion.detalle || "");
+      const currentToday = getTodayBogotaStr();
+      setTodayBogota(currentToday);
+      setFecha(toBogotaDateStr(transaccion.fecha) || currentToday);
+      setFechaError(null);
       setSaving(false);
     }
   }, [transaccion, isOpen]);
@@ -486,6 +500,16 @@ export default function EditTransactionModal({
       return;
     }
 
+    const currentToday = getTodayBogotaStr();
+    if (currentToday !== todayBogota) {
+      setTodayBogota(currentToday);
+    }
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(fecha) || fecha > currentToday) {
+      setFechaError("No se permiten fechas futuras");
+      return;
+    }
+    setFechaError(null);
+
     setSaving(true);
     try {
       const cleanMonto = Math.max(1, Math.trunc(Math.round(parsedMonto)));
@@ -512,6 +536,8 @@ export default function EditTransactionModal({
                 : undefined,
         comentario: comentario.trim(),
         detalle: comentario.trim(),
+        fecha: buildBogotaIsoFromDateStr(fecha, transaccion.fecha),
+        ciclo: computeCycleForDateStr(fecha),
       };
 
       await onSave(transaccion.id, updated);
@@ -899,6 +925,68 @@ export default function EditTransactionModal({
               </select>
             </div>
           )}
+
+          {/* Fecha (calendario nativo sin botones rápidos ni futuro) */}
+          {(() => {
+            const origDateStr = toBogotaDateStr(transaccion.fecha);
+            const originalCycle =
+              transaccion.ciclo ||
+              (origDateStr ? computeCycleForDateStr(origDateStr) : "");
+            const isValidDate = /^\d{4}-\d{2}-\d{2}$/.test(fecha);
+            const selectedCycle = isValidDate
+              ? computeCycleForDateStr(fecha)
+              : originalCycle;
+            const isCycleReassigned = Boolean(
+              isValidDate &&
+                originalCycle &&
+                selectedCycle &&
+                selectedCycle !== originalCycle,
+            );
+            return (
+              <div className="flex flex-col gap-1.5">
+                <div className="flex items-center justify-between gap-3 px-3.5 py-2 rounded-xl bg-slate-50 dark:bg-slate-950/60 border border-slate-200 dark:border-slate-800">
+                  <label
+                    htmlFor="edit-tx-fecha"
+                    className="text-xs font-bold text-slate-700 dark:text-slate-300 flex items-center gap-1.5 flex-shrink-0"
+                  >
+                    <Calendar size={13} className="text-slate-400" aria-hidden="true" />
+                    <span>Fecha</span>
+                  </label>
+                  <input
+                    id="edit-tx-fecha"
+                    type="date"
+                    value={fecha}
+                    max={todayBogota}
+                    onChange={(e) => {
+                      const val = e.target.value;
+                      const currentToday = getTodayBogotaStr();
+                      if (currentToday !== todayBogota) setTodayBogota(currentToday);
+                      setFecha(val);
+                      if (!/^\d{4}-\d{2}-\d{2}$/.test(val) || val > currentToday) {
+                        setFechaError("No se permiten fechas futuras");
+                      } else {
+                        setFechaError(null);
+                      }
+                    }}
+                    className="bg-transparent text-xs font-semibold text-slate-900 dark:text-slate-100 font-mono tabular-nums focus:outline-none cursor-pointer text-right min-w-0"
+                  />
+                </div>
+                {fechaError && (
+                  <p
+                    className="px-3 py-1 rounded-xl bg-rose-50 dark:bg-rose-950/40 border border-rose-200 dark:border-rose-900 text-[11px] font-semibold text-rose-700 dark:text-rose-300"
+                    role="alert"
+                  >
+                    {fechaError}
+                  </p>
+                )}
+                {!fechaError && isCycleReassigned && (
+                  <p className="inline-flex self-start items-center px-2.5 py-1 rounded-xl bg-indigo-50 dark:bg-indigo-950/40 border border-indigo-200/80 dark:border-indigo-800/70 text-[11px] font-semibold text-indigo-700 dark:text-indigo-300">
+                    Reasigna al ciclo {selectedCycle} · Corte 25
+                  </p>
+                )}
+              </div>
+            );
+          })()}
 
           {/* Comentario / Detalle */}
           <div className="flex flex-col gap-1.5">

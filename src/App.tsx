@@ -17,7 +17,7 @@ import {
   createTanqueada,
 } from './services/api';
 import { supabase } from './services/supabase';
-import { haptic } from './utils/format';
+import { haptic, getPayrollCycleId } from './utils/format';
 import type { TabNavegacion, TipoTransaccion, Transaccion, CatalogoItem, VehiculoGasolina, CarteraInfo } from './types/finance';
 
 function syncCarterasWithSaldos(
@@ -399,10 +399,12 @@ function MainDashboard() {
           cuentaDestino: updated.tipo === 'INGRESO' ? cuentaFinal : (updated.cuentaDestino ?? t.cuentaDestino),
           comentario: updated.comentario !== undefined ? updated.comentario : t.comentario,
           detalle: updated.detalle !== undefined ? updated.detalle : t.detalle,
+          fecha: updated.fecha ?? t.fecha,
+          ciclo: updated.ciclo ?? (updated.fecha ? getPayrollCycleId(updated.fecha) : t.ciclo),
         };
       }
       return t;
-    }));
+    }).sort((a, b) => new Date(b.fecha).getTime() - new Date(a.fecha).getTime()));
 
     try {
       const ok = await updateTransaction(id, updated);
@@ -457,6 +459,8 @@ function MainDashboard() {
     sub?: string;
     comentario?: string;
     detalle?: string;
+    fecha?: string;
+    ciclo?: string;
     tanqueada?: {
       vehiculo: VehiculoGasolina;
       kilometraje?: number | null;
@@ -476,15 +480,21 @@ function MainDashboard() {
     setSaving(true);
     const txId = payload.id || crypto.randomUUID();
     const { tanqueada: tanqueadaData, ...cleanPayload } = payload;
+    const txFecha = cleanPayload.fecha || new Date().toISOString();
+    const txCiclo = cleanPayload.ciclo || getPayrollCycleId(txFecha);
     const tx: Transaccion = {
       id: txId,
       user_id: session.user.id,
-      fecha: new Date().toISOString(),
       sincronizado: false,
       ...cleanPayload,
+      fecha: txFecha,
+      ciclo: txCiclo,
     };
 
-    setTransacciones(prev => [tx, ...prev.filter(t => String(t.id) !== String(tx.id))]);
+    setTransacciones(prev =>
+      [tx, ...prev.filter(t => String(t.id) !== String(tx.id))]
+        .sort((a, b) => new Date(b.fecha).getTime() - new Date(a.fecha).getTime())
+    );
 
     try {
       await saveTransaction(tx);
@@ -555,6 +565,7 @@ function MainDashboard() {
             cuentaDestino: row.cuenta_destino || undefined,
             detalle: row.detalle || '',
             comentario: row.detalle || '',
+            ciclo: row.ciclo || undefined,
             sincronizado: true,
           };
           setTransacciones(prev => {
@@ -582,6 +593,7 @@ function MainDashboard() {
                 detalle: row.detalle ?? t.detalle,
                 comentario: row.detalle ?? t.comentario,
                 fecha: row.fecha ?? t.fecha,
+                ciclo: row.ciclo ?? t.ciclo,
               };
             }
             return t;
