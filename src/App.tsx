@@ -863,7 +863,12 @@ function MainDashboard() {
                 </div>
               }
             >
-              <AnalyticsView transacciones={transacciones} />
+              <AnalyticsView
+                transacciones={transacciones}
+                gastosRecurrentes={gastosRecurrentes}
+                gastosRecurrentesOmitidos={gastosRecurrentesOmitidos}
+                onNavigateToBudgets={() => navigateTo('presupuestos')}
+              />
             </Suspense>
           )}
         </main>

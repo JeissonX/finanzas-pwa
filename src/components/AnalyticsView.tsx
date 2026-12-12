@@ -9,6 +9,8 @@ import {
   Cell,
   AreaChart,
   Area,
+  BarChart,
+  Bar,
 } from 'recharts';
 import {
   Car,
@@ -16,13 +18,14 @@ import {
   Pencil,
   X,
   Check,
-  Flame,
   ShieldCheck,
   TrendingUp,
-  Layers,
   Fuel,
   Plus,
   Trash2,
+  Clock,
+  ChevronRight,
+  CreditCard,
 } from 'lucide-react';
 import {
   formatCOP,
@@ -31,6 +34,7 @@ import {
   formatDisplay,
   parseAmount,
   getBogotaDateParts,
+  getPayrollCycleId,
 } from '../utils/format';
 import { usePrivacy } from '../context/PrivacyContext';
 import {
@@ -41,15 +45,32 @@ import {
   updateTanqueada,
   deleteTanqueada,
 } from '../services/api';
-import type { Tanqueada, VehiculoGasolina, Transaccion } from '../types/finance';
+import type {
+  Tanqueada,
+  VehiculoGasolina,
+  Transaccion,
+  GastoRecurrente,
+  GastoRecurrenteOmitido,
+} from '../types/finance';
 import PeriodSelector from './PeriodSelector';
+import AppCard from './ui/AppCard';
+import SegmentedControl from './ui/SegmentedControl';
+import CategoryIconBadge from './ui/CategoryIconBadge';
 import {
   createDefaultPeriodFilter,
   filterTransactionsByPeriod,
   getPeriodRange,
+  getTodayBogotaStr,
   toBogotaDateStr,
   type PeriodFilter,
 } from '../utils/periodFilter';
+import {
+  computePreviousCycleDelta,
+  computePendingRecurringForActiveCycle,
+  computePaymentMethodBreakdown,
+  computeTimeSeries,
+  type TimeSeriesGranularity,
+} from '../utils/analyticsMetrics';
 
 const PALETTE = [
   '#2563EB', '#059669', '#E11D48', '#D97706',
@@ -145,24 +166,22 @@ function calculateNewPayment(
   return Math.round(payment);
 }
 
-/** Asigna un emoji coherente a cada macrocategoría del catálogo */
-function getMacroIcon(macro: string): string {
-  const m = macro.toLowerCase();
-  if (m.includes('vivienda') || m.includes('hogar') || m.includes('servicio')) return '🏠';
-  if (m.includes('aliment') || m.includes('mercado') || m.includes('comida')) return '🛒';
-  if (m.includes('transporte') || m.includes('gasolina') || m.includes('carro') || m.includes('moto')) return '🚗';
-  if (m.includes('salud') || m.includes('bienestar') || m.includes('farmacia') || m.includes('médic')) return '🩺';
-  if (m.includes('ocio') || m.includes('suscrip') || m.includes('viaje') || m.includes('entreten')) return '🍿';
-  if (m.includes('deuda') || m.includes('obligac') || m.includes('credito') || m.includes('crédito') || m.includes('prestam')) return '💳';
-  if (m.includes('educa') || m.includes('curso') || m.includes('libro')) return '📚';
-  if (m.includes('mascota') || m.includes('veterin')) return '🐾';
-  if (m.includes('hormiga') || m.includes('gusto') || m.includes('personal') || m.includes('ropa')) return '☕';
-  return '🏷️';
+interface AnalyticsViewProps {
+  transacciones?: Transaccion[];
+  gastosRecurrentes?: GastoRecurrente[];
+  gastosRecurrentesOmitidos?: GastoRecurrenteOmitido[];
+  onNavigateToBudgets?: () => void;
 }
 
-export default function AnalyticsView({ transacciones: propTransacciones = [] }: { transacciones?: Transaccion[] }) {
+export default function AnalyticsView({
+  transacciones: propTransacciones = [],
+  gastosRecurrentes: propGastosRecurrentes,
+  gastosRecurrentesOmitidos: propOmitidos,
+  onNavigateToBudgets,
+}: AnalyticsViewProps) {
   const { maskCOP } = usePrivacy();
   const [appData, setAppData] = useState<AppData>(DEFAULT_APPDATA);
+  const [granularity, setGranularity] = useState<TimeSeriesGranularity>('diario');
 
   // ── Selector de Periodo ─────────────────────────────────────
   const [periodFilter, setPeriodFilter] = useState<PeriodFilter>(() => createDefaultPeriodFilter());
@@ -171,25 +190,87 @@ export default function AnalyticsView({ transacciones: propTransacciones = [] }:
     setPeriodFilter(f);
   }, []);
 
+  const allTransacciones = useMemo(
+    () => (propTransacciones.length > 0 ? propTransacciones : appData.transacciones || []),
+    [propTransacciones, appData.transacciones],
+  );
+
   // Transacciones del periodo seleccionado
-  const txsPeriodo = useMemo(() => {
-    const base = propTransacciones.length > 0 ? propTransacciones : (appData.transacciones || []);
-    return filterTransactionsByPeriod(base, periodFilter);
-  }, [propTransacciones, appData.transacciones, periodFilter]);
+  const txsPeriodo = useMemo(
+    () => filterTransactionsByPeriod(allTransacciones, periodFilter),
+    [allTransacciones, periodFilter],
+  );
 
   const periodRange = useMemo(() => getPeriodRange(periodFilter), [periodFilter]);
 
   // KPIs del periodo
-  const { ingresosPeriodo, gastosPeriodo, balancePeriodo } = useMemo(() => {
+  const { ingresosPeriodo, gastosPeriodo } = useMemo(() => {
     let ing = 0;
     let gas = 0;
     for (const tx of txsPeriodo) {
-      const m = Number(tx.monto) || 0;
+      const m = Math.trunc(Number(tx.monto) || 0);
       if (tx.tipo === 'INGRESO') ing += m;
       else if (tx.tipo === 'GASTO') gas += m;
     }
-    return { ingresosPeriodo: ing, gastosPeriodo: gas, balancePeriodo: ing - gas };
+    return { ingresosPeriodo: ing, gastosPeriodo: gas };
   }, [txsPeriodo]);
+
+  // Fase 3: delta vs ciclo anterior, fijos pendientes, formas de pago y serie temporal
+  const activeRecurrentes = useMemo(
+    () =>
+      propGastosRecurrentes && propGastosRecurrentes.length > 0
+        ? propGastosRecurrentes
+        : appData.gastosRecurrentes || [],
+    [propGastosRecurrentes, appData.gastosRecurrentes],
+  );
+
+  const activeOmitidos = useMemo(
+    () =>
+      propOmitidos && propOmitidos.length > 0
+        ? propOmitidos
+        : appData.gastosRecurrentesOmitidos || [],
+    [propOmitidos, appData.gastosRecurrentesOmitidos],
+  );
+
+  const cicloActivoId = getPayrollCycleId();
+  const isCicloActual = periodFilter.preset === 'CICLO_ACTUAL';
+
+  const prevDelta = useMemo(
+    () => computePreviousCycleDelta(allTransacciones, periodFilter),
+    [allTransacciones, periodFilter],
+  );
+
+  const pendingRec = useMemo(
+    () => computePendingRecurringForActiveCycle(activeRecurrentes, activeOmitidos, cicloActivoId),
+    [activeRecurrentes, activeOmitidos, cicloActivoId],
+  );
+
+  const paymentBreakdown = useMemo(
+    () => computePaymentMethodBreakdown(txsPeriodo, appData.carteras || []),
+    [txsPeriodo, appData.carteras],
+  );
+
+  const timeSeries = useMemo(
+    () => computeTimeSeries(allTransacciones, periodFilter, granularity, pendingRec.itemsPorDia),
+    [allTransacciones, periodFilter, granularity, pendingRec.itemsPorDia],
+  );
+
+  const diasTranscurridos = useMemo(() => {
+    if (!isCicloActual) return Math.max(1, periodRange.dias);
+    const todayStr = getTodayBogotaStr();
+    const [y1, m1, d1] = periodRange.desde.split('-').map(Number);
+    const [y2, m2, d2] = todayStr.split('-').map(Number);
+    const diff = Math.round((Date.UTC(y2, m2 - 1, d2) - Date.UTC(y1, m1 - 1, d1)) / (24 * 60 * 60 * 1000)) + 1;
+    return Math.min(periodRange.dias, Math.max(1, diff));
+  }, [isCicloActual, periodRange.desde, periodRange.dias]);
+
+  const promedioDiario = Math.trunc(gastosPeriodo / Math.max(1, diasTranscurridos));
+  const promedioSemanal = Math.trunc(promedioDiario * 7);
+  const gastosComprometidos = isCicloActual ? gastosPeriodo + pendingRec.totalPendiente : gastosPeriodo;
+  const teQuedaPeriodo = ingresosPeriodo - gastosComprometidos;
+  const pctAhorroBalance = ingresosPeriodo > 0 ? Math.round((teQuedaPeriodo / ingresosPeriodo) * 100) : 0;
+  const pctIngresosUsado =
+    ingresosPeriodo > 0 ? Math.min(100, Math.max(0, (gastosComprometidos / ingresosPeriodo) * 100)) : 0;
 
   // Distribución por macro del periodo (con drill-down por sub)
   const macrosPeriodo = useMemo(() => {
@@ -284,21 +365,6 @@ export default function AnalyticsView({ transacciones: propTransacciones = [] }:
   }, [appData.tasas]);
 
   const saldos = appData.saldos;
-
-  // ── Cálculo de días restantes del ciclo (corte el día 24 en Bogotá) ────
-  const { year: bYear, month: bMonth, day: bDay } = getBogotaDateParts();
-  let diasRestantesCorte24 = 1;
-  if (bDay < 24) {
-    diasRestantesCorte24 = 24 - bDay;
-  } else if (bDay === 24) {
-    diasRestantesCorte24 = 1;
-  } else {
-    const ultimoDiaMes = new Date(bYear, bMonth, 0).getDate();
-    diasRestantesCorte24 = (ultimoDiaMes - bDay) + 24;
-  }
-
-  const balanceDisponible = appData.kpis.balanceDisponible ?? appData.kpis.balance;
-  const ritmoDiario = Math.max(0, Math.round(balanceDisponible / diasRestantesCorte24));
 
   // ── BLOQUE 3: PATRIMONIO NETO CON PRÉSTAMOS POR COBRAR Y RUNWAY DINÁMICO ──
   const activosCarteras = useMemo(() => {
@@ -758,123 +824,192 @@ export default function AnalyticsView({ transacciones: propTransacciones = [] }:
     <div className="flex flex-col gap-4 px-4 pb-28 pt-3 animate-fade-in max-w-lg mx-auto w-full">
 
       {/* ═════════════════════════════════════════════════════════════ */}
-      {/* ── BLOQUE 1: PULSO DEL CICLO Y DISTRIBUCIÓN POR MACRO ──────── */}
+      {/* ── BLOQUE 1: MÉTRICAS LIGHT FINTECH (FASE 3) ───────────────── */}
       {/* ═════════════════════════════════════════════════════════════ */}
       <section className="space-y-3">
         {/* Selector de Periodo */}
-        <div className="rounded-3xl bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800 p-4 shadow-xs">
+        <AppCard className="p-3.5">
           <PeriodSelector value={periodFilter} onChange={handlePeriodChange} />
+        </AppCard>
+
+        {/* 1. Fila de 3 KPIs compactos */}
+        <div className="grid grid-cols-3 gap-2.5">
+          <AppCard className="p-3">
+            <p className="text-[11px] font-medium text-slate-600 dark:text-slate-400">Gastado</p>
+            <p className="mt-1 text-sm font-bold tabular-nums text-slate-900 dark:text-slate-100 break-words">
+              {maskCOP(gastosPeriodo)}
+            </p>
+            {prevDelta.deltaPct !== null && (
+              <p
+                className={`mt-1 text-[10px] font-bold tabular-nums ${
+                  prevDelta.deltaPct <= 0
+                    ? 'text-emerald-600 dark:text-emerald-400'
+                    : 'text-rose-600 dark:text-rose-400'
+                }`}
+              >
+                {prevDelta.deltaPct < 0
+                  ? `↓ ${Math.abs(prevDelta.deltaPct)}% vs ant.`
+                  : prevDelta.deltaPct > 0
+                    ? `↑ ${prevDelta.deltaPct}% vs ant.`
+                    : '0% vs ant.'}
+              </p>
+            )}
+          </AppCard>
+
+          <AppCard className="p-3">
+            <p className="text-[11px] font-medium text-slate-600 dark:text-slate-400">Prom. diario</p>
+            <p className="mt-1 text-sm font-bold tabular-nums text-slate-900 dark:text-slate-100 break-words">
+              {maskCOP(promedioDiario)}
+            </p>
+            <p className="mt-1 text-[10px] font-medium text-slate-500 dark:text-slate-400 tabular-nums">
+              {diasTranscurridos} {diasTranscurridos === 1 ? 'día' : 'días'}
+            </p>
+          </AppCard>
+
+          <AppCard className="p-3">
+            <p className="text-[11px] font-medium text-slate-600 dark:text-slate-400">Prom. semanal</p>
+            <p className="mt-1 text-sm font-bold tabular-nums text-slate-900 dark:text-slate-100 break-words">
+              {maskCOP(promedioSemanal)}
+            </p>
+            <p className="mt-1 text-[10px] font-medium text-slate-500 dark:text-slate-400">7 días</p>
+          </AppCard>
         </div>
 
-        {/* Pulso del Ciclo & Gasto Diario Sugerido */}
-        <div className="rounded-3xl bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800 p-4 sm:p-5 shadow-xs flex flex-col gap-4">
-          <div className="flex items-center justify-between pb-3 border-b border-slate-100 dark:border-slate-800">
-            <div className="flex items-center gap-3">
-              <div className="w-10 h-10 rounded-2xl bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-200/80 dark:border-emerald-800/60 flex items-center justify-center text-emerald-600 dark:text-emerald-400 flex-shrink-0">
-                <Flame className="w-5 h-5" />
-              </div>
-              <div>
-                <span className="text-[10px] font-bold text-slate-500 dark:text-slate-400 uppercase tracking-wider block">
-                  {periodFilter.preset === 'CICLO_ACTUAL' ? 'Gasto Máximo Sugerido / Día' : 'Promedio Diario Gastado'}
-                </span>
-                <p className={`text-2xl sm:text-3xl font-black tracking-tight font-mono tabular-nums ${(periodFilter.preset === 'CICLO_ACTUAL' ? balanceDisponible : (gastosPeriodo > 0 ? 1 : 0)) > 0 ? 'text-emerald-600 dark:text-emerald-400' : 'text-rose-600 dark:text-rose-400'}`}>
-                  {periodFilter.preset === 'CICLO_ACTUAL'
-                    ? maskCOP(ritmoDiario)
-                    : maskCOP(periodRange.dias > 0 ? Math.round(gastosPeriodo / periodRange.dias) : 0)}
-                  <span className="text-xs font-semibold text-slate-500 dark:text-slate-400 font-sans ml-1">/día</span>
-                </p>
-              </div>
+        {/* 2. Alerta inline de fijos pendientes (solo en CICLO_ACTUAL) */}
+        {isCicloActual && pendingRec.cantidadPendiente > 0 && (
+          <div className="rounded-2xl px-3.5 py-2.5 bg-amber-50/90 dark:bg-amber-950/30 border border-amber-200/80 dark:border-amber-800/60 flex items-center gap-2.5 text-xs text-amber-900 dark:text-amber-200">
+            <Clock size={15} className="text-amber-600 dark:text-amber-400 flex-shrink-0" />
+            <p className="font-medium leading-snug">
+              Faltan <strong className="font-bold tabular-nums">{maskCOP(pendingRec.totalPendiente)}</strong> en{' '}
+              <strong className="font-bold tabular-nums">{pendingRec.cantidadPendiente}</strong>{' '}
+              {pendingRec.cantidadPendiente === 1 ? 'gasto fijo programado' : 'gastos fijos programados'} este ciclo.
+            </p>
+          </div>
+        )}
+
+        {/* 3. Tarjeta Balance del periodo */}
+        <AppCard className="p-4 space-y-3">
+          <div className="flex items-center justify-between gap-2">
+            <div>
+              <h2 className="text-sm font-bold text-slate-900 dark:text-slate-100">Balance del periodo</h2>
+              <p className="text-[11px] text-slate-500 dark:text-slate-400">{periodRange.label}</p>
             </div>
-            <div className="text-right">
-              <span className="inline-flex items-center px-2 py-0.5 rounded-lg text-[10px] font-bold bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300 border border-slate-200 dark:border-slate-700">
-                {periodFilter.preset === 'CICLO_ACTUAL'
-                  ? (diasRestantesCorte24 === 1 ? 'Último día del ciclo' : `Faltan ${diasRestantesCorte24} días`)
-                  : periodRange.label}
+            {ingresosPeriodo > 0 && (
+              <span
+                className={`px-2.5 py-1 rounded-full text-[11px] font-bold tabular-nums ${
+                  pctAhorroBalance >= 0
+                    ? 'bg-emerald-50 dark:bg-emerald-950/50 text-emerald-700 dark:text-emerald-300 border border-emerald-200/80 dark:border-emerald-800'
+                    : 'bg-rose-50 dark:bg-rose-950/50 text-rose-700 dark:text-rose-300 border border-rose-200/80 dark:border-rose-800'
+                }`}
+              >
+                {pctAhorroBalance >= 0 ? `Ahorras ${pctAhorroBalance}%` : `Déficit ${Math.abs(pctAhorroBalance)}%`}
               </span>
-              <span className="text-[10px] text-slate-400 dark:text-slate-500 block mt-1">
-                {periodFilter.preset === 'CICLO_ACTUAL' ? 'Corte: 24 del mes' : `${periodRange.dias} días`}
-              </span>
-            </div>
+            )}
           </div>
 
-          {/* 4 Indicadores del periodo */}
-          <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
-            <div className="p-3 rounded-2xl bg-slate-50 dark:bg-slate-950/60 border border-slate-100 dark:border-slate-800/80">
-              <span className="text-[10px] font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400 block mb-1">
-                Ingresos
-              </span>
-              <span className="text-xs sm:text-sm font-black text-emerald-600 dark:text-emerald-400 font-mono block tabular-nums">
+          <div className="grid grid-cols-3 gap-2">
+            <div className="p-2.5 rounded-xl bg-slate-50 dark:bg-slate-950/60 border border-slate-100 dark:border-slate-800">
+              <span className="text-[10px] font-semibold text-slate-500 dark:text-slate-400 block">Ingresos</span>
+              <span className="text-xs sm:text-sm font-bold tabular-nums text-emerald-600 dark:text-emerald-400 mt-0.5 block">
                 {maskCOP(ingresosPeriodo)}
               </span>
             </div>
 
-            <div className="p-3 rounded-2xl bg-slate-50 dark:bg-slate-950/60 border border-slate-100 dark:border-slate-800/80">
-              <span className="text-[10px] font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400 block mb-1">
-                Gastos
+            <div className="p-2.5 rounded-xl bg-slate-50 dark:bg-slate-950/60 border border-slate-100 dark:border-slate-800">
+              <span className="text-[10px] font-semibold text-slate-500 dark:text-slate-400 block">
+                {isCicloActual && pendingRec.totalPendiente > 0 ? 'Gastos (comp.)' : 'Gastos'}
               </span>
-              <span className="text-xs sm:text-sm font-black text-rose-600 dark:text-rose-400 font-mono block tabular-nums">
-                {maskCOP(gastosPeriodo)}
-              </span>
-            </div>
-
-            <div className="p-3 rounded-2xl bg-slate-50 dark:bg-slate-950/60 border border-slate-100 dark:border-slate-800/80">
-              <span className="text-[10px] font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400 block mb-1">
-                {periodFilter.preset === 'CICLO_ACTUAL' ? 'Disponible' : 'Balance'}
-              </span>
-              <span className={`text-xs sm:text-sm font-black font-mono block tabular-nums ${(periodFilter.preset === 'CICLO_ACTUAL' ? balanceDisponible : balancePeriodo) >= 0 ? 'text-slate-900 dark:text-slate-100' : 'text-rose-600 dark:text-rose-400'}`}>
-                {maskCOP(periodFilter.preset === 'CICLO_ACTUAL' ? balanceDisponible : balancePeriodo)}
+              <span className="text-xs sm:text-sm font-bold tabular-nums text-rose-600 dark:text-rose-400 mt-0.5 block">
+                {maskCOP(gastosComprometidos)}
               </span>
             </div>
 
-            <div className="p-3 rounded-2xl bg-slate-50 dark:bg-slate-950/60 border border-slate-100 dark:border-slate-800/80">
-              <span className="text-[10px] font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400 block mb-1">
-                Tasa Ahorro
-              </span>
-              <span className={`text-xs sm:text-sm font-black font-mono block tabular-nums ${ingresosPeriodo > 0 && (balancePeriodo / ingresosPeriodo) * 100 >= 20 ? 'text-blue-600 dark:text-blue-400' : ingresosPeriodo > 0 && balancePeriodo >= 0 ? 'text-amber-600 dark:text-amber-400' : 'text-rose-600 dark:text-rose-400'}`}>
-                {ingresosPeriodo > 0 ? ((balancePeriodo / ingresosPeriodo) * 100).toFixed(1) : '0.0'}%
+            <div className="p-2.5 rounded-xl bg-slate-50 dark:bg-slate-950/60 border border-slate-100 dark:border-slate-800">
+              <span className="text-[10px] font-semibold text-slate-500 dark:text-slate-400 block">Te queda</span>
+              <span
+                className={`text-xs sm:text-sm font-bold tabular-nums mt-0.5 block ${
+                  teQuedaPeriodo >= 0 ? 'text-slate-900 dark:text-slate-100' : 'text-rose-600 dark:text-rose-400'
+                }`}
+              >
+                {maskCOP(teQuedaPeriodo)}
               </span>
             </div>
           </div>
-        </div>
 
-        {/* Distribución de Gastos por Categoría (Periodo) */}
-        <div className="rounded-3xl bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800 p-4 sm:p-5 shadow-xs flex flex-col gap-3.5">
-          <div className="flex items-center justify-between pb-2 border-b border-slate-100 dark:border-slate-800">
-            <div className="flex items-center gap-2">
-              <div className="w-8 h-8 rounded-xl bg-indigo-50 dark:bg-indigo-950/40 border border-indigo-200 dark:border-indigo-800/60 flex items-center justify-center text-indigo-600 dark:text-indigo-400">
-                <Layers className="w-4 h-4" />
-              </div>
-              <div>
-                <h2 className="text-xs font-black text-slate-900 dark:text-slate-100 tracking-tight">
-                  Distribución de Gastos por Categoría
-                </h2>
-                <p className="text-[10px] font-semibold text-slate-500 dark:text-slate-400">
-                  {periodRange.label} · Desglose por Macrocategoría
-                </p>
-              </div>
+          {isCicloActual && pendingRec.totalPendiente > 0 && (
+            <p className="text-[11px] text-slate-500 dark:text-slate-400 tabular-nums">
+              Ejecutado hoy: <strong className="text-slate-700 dark:text-slate-300">{maskCOP(gastosPeriodo)}</strong> · Fijos pendientes:{' '}
+              <strong className="text-slate-700 dark:text-slate-300">{maskCOP(pendingRec.totalPendiente)}</strong>
+            </p>
+          )}
+
+          {/* Barra de porcentaje de ingresos usado */}
+          <div className="space-y-1">
+            <div className="flex items-center justify-between text-[11px] text-slate-500 dark:text-slate-400 tabular-nums">
+              <span>Uso de ingresos</span>
+              <span className="font-semibold text-slate-700 dark:text-slate-300">
+                {ingresosPeriodo > 0 ? `${Math.round((gastosComprometidos / ingresosPeriodo) * 100)}%` : '0%'}
+              </span>
             </div>
-            <span className="text-xs font-bold text-slate-900 dark:text-slate-100 font-mono">
+            <div className="h-2 rounded-full bg-slate-100 dark:bg-slate-800 overflow-hidden">
+              <div
+                className={`h-full rounded-full transition-all duration-300 ${
+                  pctIngresosUsado > 100 ? 'bg-rose-500' : pctIngresosUsado >= 80 ? 'bg-amber-500' : 'bg-blue-600'
+                }`}
+                style={{ width: `${pctIngresosUsado}%` }}
+              />
+            </div>
+          </div>
+
+          {onNavigateToBudgets && (
+            <button
+              type="button"
+              onClick={() => {
+                haptic();
+                onNavigateToBudgets();
+              }}
+              className="w-full pt-2 border-t border-slate-100 dark:border-slate-800 flex items-center justify-between text-xs font-semibold text-blue-700 dark:text-blue-400 cursor-pointer"
+            >
+              <span>Ver presupuestos del ciclo</span>
+              <ChevronRight size={15} />
+            </button>
+          )}
+        </AppCard>
+
+        {/* 4. Tarjeta Por tipo de gasto (Dona + drill-down por subcategoría) */}
+        <AppCard className="p-4 flex flex-col gap-3.5">
+          <div className="flex items-center justify-between">
+            <div>
+              <h2 className="text-sm font-bold text-slate-900 dark:text-slate-100">Por tipo de gasto</h2>
+              <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                Toca una categoría para ver subcategorías
+              </p>
+            </div>
+            <span className="text-xs font-bold text-slate-900 dark:text-slate-100 tabular-nums">
               {maskCOP(macrosPeriodo.totalGastado)}
             </span>
           </div>
 
-          {/* Pie chart del periodo */}
           {macrosPeriodo.list.filter(m => m.gastado > 0).length > 0 && (
-            <div className="w-full h-44 -my-1">
+            <div className="relative w-full h-48">
               <ResponsiveContainer width="100%" height="100%">
                 <PieChart>
                   <Pie
-                    data={macrosPeriodo.list.filter(m => m.gastado > 0).map((m, i) => ({ name: m.macro, value: m.gastado, color: PALETTE[i % PALETTE.length] }))}
+                    data={macrosPeriodo.list
+                      .filter(m => m.gastado > 0)
+                      .map((m, i) => ({ name: m.macro, value: m.gastado, color: PALETTE[i % PALETTE.length] }))}
                     cx="50%"
                     cy="50%"
-                    innerRadius={46}
-                    outerRadius={68}
-                    paddingAngle={3}
+                    innerRadius={54}
+                    outerRadius={76}
+                    paddingAngle={2}
                     dataKey="value"
                   >
-                    {macrosPeriodo.list.filter(m => m.gastado > 0).map((_, idx) => (
-                      <Cell key={`cell-${idx}`} fill={PALETTE[idx % PALETTE.length]} stroke="none" />
-                    ))}
+                    {macrosPeriodo.list
+                      .filter(m => m.gastado > 0)
+                      .map((_, idx) => (
+                        <Cell key={`cell-${idx}`} fill={PALETTE[idx % PALETTE.length]} stroke="none" />
+                      ))}
                   </Pie>
                   <Tooltip
                     content={({ active, payload }) => {
@@ -883,7 +1018,7 @@ export default function AnalyticsView({ transacciones: propTransacciones = [] }:
                       return (
                         <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-2.5 text-xs shadow-lg font-sans">
                           <p className="font-bold text-slate-900 dark:text-slate-100 mb-0.5">{item.name}</p>
-                          <p className="text-indigo-600 dark:text-indigo-400 font-mono font-bold">
+                          <p className="text-blue-600 dark:text-blue-400 tabular-nums font-bold">
                             {maskCOP(item.value as number)}
                           </p>
                         </div>
@@ -892,10 +1027,16 @@ export default function AnalyticsView({ transacciones: propTransacciones = [] }:
                   />
                 </PieChart>
               </ResponsiveContainer>
+              {/* Etiqueta centrada dentro de la dona */}
+              <div className="pointer-events-none absolute inset-0 flex flex-col items-center justify-center">
+                <span className="text-[10px] font-semibold text-slate-500 dark:text-slate-400">Total</span>
+                <span className="text-xs font-bold tabular-nums text-slate-900 dark:text-slate-100">
+                  {maskCOP(macrosPeriodo.totalGastado)}
+                </span>
+              </div>
             </div>
           )}
 
-          {/* Lista con drill-down por subcategoría */}
           {macrosPeriodo.list.length === 0 ? (
             <div className="py-6 text-center text-xs text-slate-400 dark:text-slate-500">
               Sin gastos registrados en este periodo.
@@ -910,38 +1051,43 @@ export default function AnalyticsView({ transacciones: propTransacciones = [] }:
 
                 return (
                   <div key={m.macro} className="py-2.5 first:pt-1 last:pb-1 space-y-1.5">
-                    {/* Fila de macrocategoría — clicable */}
                     <button
                       type="button"
-                      className="w-full text-left"
-                      onClick={() => { setExpandedMacro(isOpen ? null : m.macro); }}
+                      className="w-full text-left cursor-pointer"
+                      onClick={() => {
+                        haptic();
+                        setExpandedMacro(isOpen ? null : m.macro);
+                      }}
                     >
-                      <div className="flex items-center justify-between text-xs">
-                        <div className="flex items-center gap-1.5 min-w-0">
-                          <span className="text-base flex-shrink-0">{getMacroIcon(m.macro)}</span>
-                          <span className="font-bold text-slate-800 dark:text-slate-200 truncate">{m.macro}</span>
-                          <span className="text-[10px] text-slate-400 dark:text-slate-500 font-mono flex-shrink-0">
-                            ({pctDel.toFixed(1)}%)
-                          </span>
+                      <div className="flex items-center gap-2.5">
+                        <CategoryIconBadge macro={m.macro} size="sm" />
+                        <div className="flex-1 min-w-0">
+                          <div className="flex items-center justify-between gap-2 text-xs">
+                            <span className="font-bold text-slate-800 dark:text-slate-200 truncate">{m.macro}</span>
+                            <div className="flex items-center gap-1.5 flex-shrink-0">
+                              <span className="font-bold text-slate-900 dark:text-slate-100 tabular-nums">
+                                {maskCOP(m.gastado)}
+                              </span>
+                              <span className="text-[10px] text-slate-500 dark:text-slate-400 tabular-nums">
+                                {Math.round(pctDel)}%
+                              </span>
+                              <span className={`text-[10px] transition-transform ${isOpen ? 'rotate-180' : ''} text-slate-400`}>
+                                ▼
+                              </span>
+                            </div>
+                          </div>
+                          <div className="w-full bg-slate-100 dark:bg-slate-800 rounded-full h-1.5 overflow-hidden mt-1.5">
+                            <div
+                              className="h-full transition-all duration-300 rounded-full"
+                              style={{ width: `${Math.min(pctDel, 100)}%`, backgroundColor: colorBar }}
+                            />
+                          </div>
                         </div>
-                        <div className="flex items-center gap-2 flex-shrink-0">
-                          <span className="font-bold text-slate-900 dark:text-slate-100 font-mono">
-                            {maskCOP(m.gastado)}
-                          </span>
-                          <span className={`text-[10px] transition-transform ${isOpen ? 'rotate-180' : ''} text-slate-400`}>▼</span>
-                        </div>
-                      </div>
-                      <div className="w-full bg-slate-100 dark:bg-slate-800 rounded-full h-1.5 overflow-hidden mt-1.5">
-                        <div
-                          className="h-full transition-all duration-500 rounded-full"
-                          style={{ width: `${Math.min(pctDel, 100)}%`, backgroundColor: colorBar }}
-                        />
                       </div>
                     </button>
 
-                    {/* Desglose por subcategoría */}
                     {isOpen && (
-                      <div className="ml-6 mt-1 space-y-1 border-l-2 pl-3" style={{ borderColor: colorBar + '60' }}>
+                      <div className="ml-10 mt-1 space-y-1 border-l-2 pl-3" style={{ borderColor: colorBar + '60' }}>
                         {subsArr.map(sub => {
                           const pctSub = m.gastado > 0 ? (sub.monto / m.gastado) * 100 : 0;
                           return (
@@ -953,8 +1099,10 @@ export default function AnalyticsView({ transacciones: propTransacciones = [] }:
                                 </span>
                               </div>
                               <div className="flex items-center gap-1.5 flex-shrink-0">
-                                <span className="font-mono font-bold text-slate-800 dark:text-slate-200">{maskCOP(sub.monto)}</span>
-                                <span className="text-[9px] text-slate-400 font-mono">{pctSub.toFixed(0)}%</span>
+                                <span className="tabular-nums font-bold text-slate-800 dark:text-slate-200">
+                                  {maskCOP(sub.monto)}
+                                </span>
+                                <span className="text-[9px] text-slate-400 tabular-nums">{Math.round(pctSub)}%</span>
                               </div>
                             </div>
                           );
@@ -966,7 +1114,153 @@ export default function AnalyticsView({ transacciones: propTransacciones = [] }:
               })}
             </div>
           )}
-        </div>
+        </AppCard>
+
+        {/* 5. Tarjeta Por forma de pago */}
+        <AppCard className="p-4 space-y-3">
+          <div className="flex items-center justify-between">
+            <div className="flex items-center gap-2">
+              <CreditCard size={15} className="text-slate-500 dark:text-slate-400" />
+              <h2 className="text-sm font-bold text-slate-900 dark:text-slate-100">Por forma de pago</h2>
+            </div>
+            <span className="text-xs font-bold tabular-nums text-slate-600 dark:text-slate-400">
+              {maskCOP(paymentBreakdown.total)}
+            </span>
+          </div>
+
+          {paymentBreakdown.items.length === 0 ? (
+            <p className="text-xs text-slate-500 dark:text-slate-400 py-2 text-center">
+              Sin gastos registrados en este periodo.
+            </p>
+          ) : (
+            <>
+              <div className="flex h-3 rounded-full overflow-hidden bg-slate-100 dark:bg-slate-800 gap-0.5">
+                {paymentBreakdown.items.map(item => (
+                  <div
+                    key={item.cuenta}
+                    style={{
+                      width: `${paymentBreakdown.total > 0 ? (item.monto / paymentBreakdown.total) * 100 : 0}%`,
+                      backgroundColor: item.color,
+                    }}
+                    title={`${item.cuenta}: ${item.pct}%`}
+                  />
+                ))}
+              </div>
+
+              <div className="space-y-2">
+                {paymentBreakdown.items.map(item => (
+                  <div key={item.cuenta} className="flex items-center justify-between gap-2 text-xs">
+                    <div className="flex items-center gap-2 min-w-0">
+                      <span
+                        className="w-2.5 h-2.5 rounded-full flex-shrink-0"
+                        style={{ backgroundColor: item.color }}
+                      />
+                      <span className="font-semibold text-slate-800 dark:text-slate-200 truncate">
+                        {item.cuenta}
+                      </span>
+                    </div>
+                    <div className="flex items-center gap-2 flex-shrink-0 tabular-nums">
+                      <span className="text-[11px] text-slate-500 dark:text-slate-400">{item.pct}%</span>
+                      <span className="font-bold text-slate-900 dark:text-slate-100">{maskCOP(item.monto)}</span>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            </>
+          )}
+        </AppCard>
+
+        {/* 6. Tarjeta Serie Temporal: Diario | Semanal | Mensual */}
+        <AppCard className="p-4 space-y-3">
+          <div className="flex items-center justify-between gap-2">
+            <h2 className="text-sm font-bold text-slate-900 dark:text-slate-100">Evolución de gastos</h2>
+            <span className="text-[11px] font-semibold text-slate-500 dark:text-slate-400 tabular-nums">
+              máx {maskCOP(timeSeries.maxVal)}
+            </span>
+          </div>
+
+          <SegmentedControl<TimeSeriesGranularity>
+            value={granularity}
+            onChange={v => {
+              haptic();
+              setGranularity(v);
+            }}
+            ariaLabel="Granularidad de serie temporal"
+            options={[
+              { value: 'diario', label: 'Diario' },
+              { value: 'semanal', label: 'Semanal' },
+              { value: 'mensual', label: 'Mensual' },
+            ]}
+          />
+
+          <div className="w-full h-48">
+            <ResponsiveContainer width="100%" height="100%">
+              <BarChart data={timeSeries.points} margin={{ top: 6, right: 4, left: -24, bottom: 0 }}>
+                <XAxis
+                  dataKey="label"
+                  axisLine={false}
+                  tickLine={false}
+                  interval={granularity === 'diario' ? 4 : 0}
+                  tick={{ fontSize: 10 }}
+                />
+                <YAxis
+                  axisLine={false}
+                  tickLine={false}
+                  tick={{ fontSize: 10 }}
+                  tickFormatter={(v: number) =>
+                    v >= 1_000_000 ? `${(v / 1_000_000).toFixed(1)}M` : v >= 1_000 ? `${Math.round(v / 1_000)}k` : String(v)
+                  }
+                />
+                <Tooltip
+                  cursor={{ fill: 'rgba(148, 163, 184, 0.12)' }}
+                  content={({ active, payload }) => {
+                    if (!active || !payload?.length) return null;
+                    const p = payload[0]?.payload as { label: string; dateStr: string; ejecutado: number; proyectado: number };
+                    return (
+                      <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-2.5 text-xs shadow-lg space-y-0.5">
+                        <p className="font-bold text-slate-900 dark:text-slate-100">{p.dateStr}</p>
+                        <p className="text-blue-600 dark:text-blue-400 font-bold tabular-nums">
+                          Ejecutado: {maskCOP(p.ejecutado)}
+                        </p>
+                        {p.proyectado > 0 && (
+                          <p className="text-amber-600 dark:text-amber-400 font-semibold tabular-nums">
+                            Fijos prox.: {maskCOP(p.proyectado)}
+                          </p>
+                        )}
+                      </div>
+                    );
+                  }}
+                />
+                <Bar dataKey="ejecutado" stackId="gasto" fill="#2563EB" radius={[6, 6, 0, 0]} />
+                {granularity === 'diario' && isCicloActual && (
+                  <Bar
+                    dataKey="proyectado"
+                    stackId="gasto"
+                    fill="#93C5FD"
+                    fillOpacity={0.35}
+                    stroke="#2563EB"
+                    strokeDasharray="4 3"
+                    strokeWidth={1.2}
+                    radius={[6, 6, 0, 0]}
+                  />
+                )}
+              </BarChart>
+            </ResponsiveContainer>
+          </div>
+
+          {granularity === 'diario' && isCicloActual && pendingRec.cantidadPendiente > 0 && (
+            <div className="flex items-center justify-center gap-4 text-[10px] font-semibold text-slate-500 dark:text-slate-400">
+              <span className="flex items-center gap-1.5">
+                <span className="w-2.5 h-2.5 rounded-sm bg-blue-600" />
+                Ejecutado
+              </span>
+              <span className="flex items-center gap-1.5">
+                <span className="w-2.5 h-2.5 rounded-sm bg-blue-300/40 border border-dashed border-blue-600" />
+                Fijos programados
+              </span>
+            </div>
+          )}
+        </AppCard>
       </section>
 
       {/* ═════════════════════════════════════════════════════════════ */}
